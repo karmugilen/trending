@@ -44,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,7 @@ import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.Briefing
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.briefingItemCount
 
 /** "Since you last looked" Personal Radar Briefing. */
 @Composable
@@ -107,15 +109,20 @@ fun RadarScreen(
                         color = colors.onBackground,
                     )
                     val timeText = if (briefing != null && briefing.periodStart > 0) {
-                        "Since ${TrendingCore.fmtAgo(briefing.periodStart, nowSec)} · ${briefing.readTimeMins} min read"
+                        val n = briefingItemCount(briefing)
+                        val items = if (n == 1) "1 item" else "$n items"
+                        "Since ${TrendingCore.fmtAgo(briefing.periodStart, nowSec)} · $items"
                     } else {
-                        "Since you last looked · 2 min read"
+                        "Since you last looked"
                     }
                     Text(
                         timeText,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.primary,
                     )
+                }
+                TextButton(onClick = onBack) {
+                    Text("Feed")
                 }
                 IconButton(onClick = onMarkCaughtUp) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = "Mark all as read", tint = colors.onSurfaceVariant)

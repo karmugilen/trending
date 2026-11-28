@@ -184,6 +184,8 @@ import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.Topic
+import app.karmugil.trending.logic.interestKeywordFor
+import app.karmugil.trending.logic.interestsContain
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -235,6 +237,10 @@ class TrendingActions(
     val onToggleSaved: (Story) -> Boolean,
     val onSaved: () -> Unit,
     val onDiscussions: suspend (Story) -> List<Story>,
+    /** Add a topic keyword to local Settings.interests. */
+    val onAddInterest: (String) -> Unit = {},
+    /** Remove a topic keyword from local Settings.interests. */
+    val onRemoveInterest: (String) -> Unit = {},
 )
 
 private val Hours = listOf(1, 6, 12, 24)
@@ -248,6 +254,7 @@ fun TrendingScreen(
     chartMethod: ChartMethod = ChartMethod.ESTIMATE,
     saved: Set<String>,
     hasInterests: Boolean,
+    interests: List<String> = emptyList(),
     actions: TrendingActions,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -353,6 +360,7 @@ fun TrendingScreen(
             read = story.id in seen,
             saved = story.id in saved,
             nowSec = ui.nowSec,
+            interests = interests,
             loadThreads = actions.onDiscussions,
             onToggleSaved = { sheetFor = null; toggleSaved(story) },
             onDismiss = { sheetFor = null },
@@ -362,6 +370,22 @@ fun TrendingScreen(
             onToggleRead = {
                 sheetFor = null
                 if (story.id in seen) actions.onMarkUnseen(story.id) else actions.onMarkSeen(story.id)
+            },
+            onAddInterest = { word ->
+                actions.onAddInterest(word)
+                sheetFor = null
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("More like “$word”")
+                }
+            },
+            onRemoveInterest = { word ->
+                actions.onRemoveInterest(word)
+                sheetFor = null
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("Less like “$word”")
+                }
             },
         )
     }
@@ -740,49 +764,83 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
                     )
                 }
 
-                // Spikes: source + stories/words
+                // Spikes: Source + Stories/Words live under one "More filters" overflow chip.
                 if (ui.spikes) {
                     VerticalDivider(
                         Modifier.height(18.dp).padding(horizontal = 2.dp),
                         color = colors.outlineVariant.copy(alpha = 0.5f),
                     )
-                    Text(
-                        "Source",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                    )
-                    for ((source, label) in listOf(
-                        SpikesSource.ALL to "All",
-                        SpikesSource.HN to "HN",
-                        SpikesSource.TRENDING to "Trending",
-                        SpikesSource.NEW to "New",
-                    )) {
-                        val sel = ui.spikesSource == source
+                    Box {
+                        var open by remember { mutableStateOf(false) }
+                        val sourceLabel = when (ui.spikesSource) {
+                            SpikesSource.ALL -> null
+                            SpikesSource.HN -> "HN"
+                            SpikesSource.TRENDING -> "Trending"
+                            SpikesSource.NEW -> "New"
+                        }
+                        val viewLabel = if (ui.spikesView == SpikesView.WORDS) "Words" else null
+                        val extras = listOfNotNull(sourceLabel, viewLabel)
+                        val chipLabel = if (extras.isEmpty()) "More filters" else extras.joinToString(" · ")
                         FilterChip(
-                            selected = sel,
-                            onClick = { header.buzz(); header.actions.onSpikesSource(source) },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            selected = open || extras.isNotEmpty(),
+                            onClick = { header.buzz(); open = true },
+                            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = "More filters",
+                                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = colors.tertiaryContainer,
                                 selectedLabelColor = colors.onTertiaryContainer,
                             ),
                         )
-                    }
-                    VerticalDivider(
-                        Modifier.height(18.dp).padding(horizontal = 2.dp),
-                        color = colors.outlineVariant.copy(alpha = 0.5f),
-                    )
-                    for ((view, label) in listOf(SpikesView.STORIES to "Spikes", SpikesView.WORDS to "Words")) {
-                        val sel = ui.spikesView == view
-                        FilterChip(
-                            selected = sel,
-                            onClick = { header.buzz(); header.actions.onSpikesView(view) },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.secondaryContainer,
-                                selectedLabelColor = colors.onSecondaryContainer,
-                            ),
-                        )
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            Text(
+                                "Source",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            for ((source, label) in listOf(
+                                SpikesSource.ALL to "All",
+                                SpikesSource.HN to "HN",
+                                SpikesSource.TRENDING to "Trending",
+                                SpikesSource.NEW to "New",
+                            )) {
+                                val sel = ui.spikesSource == source
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        open = false
+                                        header.buzz()
+                                        header.actions.onSpikesSource(source)
+                                    },
+                                    trailingIcon = if (sel) ({ Icon(Icons.Filled.Check, contentDescription = null) }) else null,
+                                )
+                            }
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            Text(
+                                "View",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            for ((view, label) in listOf(SpikesView.STORIES to "Spikes", SpikesView.WORDS to "Words")) {
+                                val sel = ui.spikesView == view
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        open = false
+                                        header.buzz()
+                                        header.actions.onSpikesView(view)
+                                    },
+                                    trailingIcon = if (sel) ({ Icon(Icons.Filled.Check, contentDescription = null) }) else null,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2081,6 +2139,7 @@ private fun StorySheet(
     read: Boolean,
     saved: Boolean,
     nowSec: Long,
+    interests: List<String> = emptyList(),
     loadThreads: suspend (Story) -> List<Story>,
     onToggleSaved: () -> Unit,
     onDismiss: () -> Unit,
@@ -2088,11 +2147,15 @@ private fun StorySheet(
     onShare: () -> Unit,
     onCopy: () -> Unit,
     onToggleRead: () -> Unit,
+    onAddInterest: (String) -> Unit = {},
+    onRemoveInterest: (String) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val hn = story.id.startsWith("hn:")
     // Ask HN and other text posts link to their own thread; there is nothing else to find.
     val searchable = story.url.isNotEmpty() && (!hn || story.url != story.talk)
+    val keyword = remember(story.id, story.title, story.meta, story.matched) { interestKeywordFor(story) }
+    val following = keyword != null && interestsContain(interests, keyword)
     var threads by remember(story.id) { mutableStateOf<List<Story>?>(null) }
     var failed by remember(story.id) { mutableStateOf(false) }
     if (searchable) {
@@ -2135,6 +2198,31 @@ private fun StorySheet(
                 SheetTile(Icons.Filled.Share, "Share", Modifier.weight(1f), onShare)
                 SheetTile(AppIcons.Copy, "Copy link", Modifier.weight(1f), onCopy)
                 SheetTile(AppIcons.Visibility, if (read) "Unread" else "Read", Modifier.weight(1f), onToggleRead)
+            }
+            if (keyword != null) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
+                if (!following) {
+                    ListItem(
+                        headlineContent = { Text("More like “$keyword”") },
+                        supportingContent = { Text("Add to your interests") },
+                        leadingContent = { Icon(AppIcons.TrendingUp, contentDescription = null) },
+                        colors = itemColors,
+                        modifier = Modifier
+                            .clickable { onAddInterest(keyword) }
+                            .padding(horizontal = 8.dp),
+                    )
+                }
+                if (following) {
+                    ListItem(
+                        headlineContent = { Text("Less like “$keyword”") },
+                        supportingContent = { Text("Remove from your interests") },
+                        leadingContent = { Icon(AppIcons.TrendingDown, contentDescription = null) },
+                        colors = itemColors,
+                        modifier = Modifier
+                            .clickable { onRemoveInterest(keyword) }
+                            .padding(horizontal = 8.dp),
+                    )
+                }
             }
             if (searchable) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)

@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +100,14 @@ class MainActivity : ComponentActivity() {
                     return@TrendingTheme
                 }
                 var page by rememberSaveable { mutableStateOf(PAGE_FEED) }
+                var radarOfferChecked by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(settings.onboarded) {
+                    if (!settings.onboarded || radarOfferChecked) return@LaunchedEffect
+                    radarOfferChecked = true
+                    if (model.offerRadarOnLaunch()) {
+                        page = PAGE_RADAR
+                    }
+                }
                 AnimatedContent(
                     targetState = page,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -152,6 +161,7 @@ class MainActivity : ComponentActivity() {
                             chartMethod = settings.chartMethod,
                             saved = remember(saved) { saved.mapTo(HashSet()) { it.story.id } },
                             hasInterests = settings.interests.isNotEmpty(),
+                            interests = settings.interests,
                             actions = TrendingActions(
                                 onSource = model::selectSource,
                                 onMode = model::selectMode,
@@ -189,6 +199,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleSaved = { story -> savedStore.toggle(story, System.currentTimeMillis() / 1000) },
                                 onSaved = { page = PAGE_SAVED },
                                 onDiscussions = model::discussions,
+                                onAddInterest = model::addInterestKeyword,
+                                onRemoveInterest = model::removeInterestKeyword,
                             ),
                         )
                     }

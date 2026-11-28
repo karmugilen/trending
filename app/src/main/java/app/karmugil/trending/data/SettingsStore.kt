@@ -55,6 +55,8 @@ data class Settings(
     val notifyGh: Boolean = true,
     val stackDependencies: List<String> = emptyList(),
     val lastBriefingSeenSec: Long = 0L,
+    /** Unix seconds when the user last left the feed / app (for "since last looked"). */
+    val lastFeedVisitSec: Long = 0L,
     val ghOfficial: Boolean = false,
     /** Top feed tab was Spikes when the app last closed. */
     val spikes: Boolean = false,
@@ -140,6 +142,7 @@ class SettingsStore private constructor(context: Context) {
             notifyGh = prefs.getBoolean("notifyGh", true),
             stackDependencies = strings("stackDependencies"),
             lastBriefingSeenSec = prefs.getLong("lastBriefingSeenSec", 0L),
+            lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
             ghOfficial = prefs.getBoolean("ghOfficial", false),
             spikes = prefs.getBoolean("spikes", false),
             // New installs (no schema yet) default to World; upgrades keep the last tab.
@@ -183,6 +186,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("notifyGh", s.notifyGh)
             .putString("stackDependencies", JSONArray(s.stackDependencies).toString())
             .putLong("lastBriefingSeenSec", s.lastBriefingSeenSec)
+            .putLong("lastFeedVisitSec", s.lastFeedVisitSec)
             .putBoolean("ghOfficial", s.ghOfficial)
             .putBoolean("spikes", s.spikes)
             .putBoolean("world", s.world)
