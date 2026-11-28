@@ -538,45 +538,47 @@ mod tests {
 
     #[test]
     fn spikes_feed_merges_slots_falls_back_and_ranks() {
-        let hn_origin = window_for(NOW, 24).origin;
-        let hn = format!(
-            r#"{{"nbHits":2,"hits":[
+        store::with_exclusive(|| {
+            let hn_origin = window_for(NOW, 24).origin;
+            let hn = format!(
+                r#"{{"nbHits":2,"hits":[
               {{"objectID":"1","title":"Show HN: Tool","url":"https://github.com/owner/tool","points":40,"created_at_i":{a}}},
               {{"objectID":"2","title":"Old news","url":"https://example.com/old","points":400,"created_at_i":{b}}}]}}"#,
-            a = NOW - 3600,
-            b = NOW - 20 * 3600,
-        );
-        store::ingest("spikes:hn", Source::Hn, hn_origin, NOW, &hn, false).unwrap();
-        let gh = format!(
-            r#"{{"total_count":3,"items":[
+                a = NOW - 3600,
+                b = NOW - 20 * 3600,
+            );
+            store::ingest("spikes:hn", Source::Hn, hn_origin, NOW, &hn, false).unwrap();
+            let gh = format!(
+                r#"{{"total_count":3,"items":[
               {{"id":7,"full_name":"owner/tool","html_url":"https://github.com/owner/tool","stargazers_count":90,"language":"Rust","created_at":"{c}"}},
               {{"id":8,"full_name":"fork/tool","html_url":"https://github.com/fork/tool","stargazers_count":5,"language":"Rust","created_at":"{c}"}},
               {{"id":9,"full_name":"x/other","html_url":"https://github.com/x/other","stargazers_count":50,"language":"Go","created_at":"{c}"}}]}}"#,
-            c = crate::github_stamp(NOW - 2 * 3600),
-        );
-        store::ingest("spikes:gh:24", Source::Gh, window_for(NOW, 24).origin, NOW, &gh, false).unwrap();
-        let req = Request {
-            hn: Input { slots: vec!["spikes:hn".into()], hours: 6 },
-            trending: Input { slots: vec!["spikes:missing".into()], hours: 6 },
-            // The exact 6h slot is missing, so the 24h download stands in.
-            new_repos: Input { slots: vec!["spikes:gh:6".into(), "spikes:gh:24".into()], hours: 6 },
-            created_within: 6,
-            family: Family::All,
-        };
-        let got = spikes_feed(&req, NOW, &FeedOptions::default()).unwrap();
-        let shown = ids(&got.feed.shown);
-        // Old HN row is outside 6h; fork/tool loses the repo-name dedupe to owner/tool;
-        // HN and GitHub owner/tool collapse onto one cross-source row.
-        assert_eq!(2, shown.len(), "{shown:?}");
-        assert!(shown.contains(&"gh:9"));
-        let tool = got.feed.shown.iter().find(|r| r.id != "gh:9").unwrap();
-        assert!(tool.cross_source);
-        assert_eq!(vec![("Go", 1), ("Rust", 1)], got.feed.langs.iter().map(|l| (l.name.as_str(), l.count)).collect::<Vec<_>>());
-        let go_only = FeedOptions { lang: "go".into(), ..FeedOptions::default() };
-        assert_eq!(vec!["gh:9"], ids(&spikes_feed(&req, NOW, &go_only).unwrap().feed.shown));
-        let hn_only = Request { family: Family::Hn, ..req.clone() };
-        assert_eq!(vec!["hn:1"], ids(&spikes_feed(&hn_only, NOW, &FeedOptions::default()).unwrap().feed.shown));
-        let nothing = Request { hn: Input::default(), new_repos: Input::default(), ..req };
-        assert!(spikes_feed(&nothing, NOW, &FeedOptions::default()).is_none());
+                c = crate::github_stamp(NOW - 2 * 3600),
+            );
+            store::ingest("spikes:gh:24", Source::Gh, window_for(NOW, 24).origin, NOW, &gh, false).unwrap();
+            let req = Request {
+                hn: Input { slots: vec!["spikes:hn".into()], hours: 6 },
+                trending: Input { slots: vec!["spikes:missing".into()], hours: 6 },
+                // The exact 6h slot is missing, so the 24h download stands in.
+                new_repos: Input { slots: vec!["spikes:gh:6".into(), "spikes:gh:24".into()], hours: 6 },
+                created_within: 6,
+                family: Family::All,
+            };
+            let got = spikes_feed(&req, NOW, &FeedOptions::default()).unwrap();
+            let shown = ids(&got.feed.shown);
+            // Old HN row is outside 6h; fork/tool loses the repo-name dedupe to owner/tool;
+            // HN and GitHub owner/tool collapse onto one cross-source row.
+            assert_eq!(2, shown.len(), "{shown:?}");
+            assert!(shown.contains(&"gh:9"));
+            let tool = got.feed.shown.iter().find(|r| r.id != "gh:9").unwrap();
+            assert!(tool.cross_source);
+            assert_eq!(vec![("Go", 1), ("Rust", 1)], got.feed.langs.iter().map(|l| (l.name.as_str(), l.count)).collect::<Vec<_>>());
+            let go_only = FeedOptions { lang: "go".into(), ..FeedOptions::default() };
+            assert_eq!(vec!["gh:9"], ids(&spikes_feed(&req, NOW, &go_only).unwrap().feed.shown));
+            let hn_only = Request { family: Family::Hn, ..req.clone() };
+            assert_eq!(vec!["hn:1"], ids(&spikes_feed(&hn_only, NOW, &FeedOptions::default()).unwrap().feed.shown));
+            let nothing = Request { hn: Input::default(), new_repos: Input::default(), ..req };
+            assert!(spikes_feed(&nothing, NOW, &FeedOptions::default()).is_none());
+        });
     }
 }

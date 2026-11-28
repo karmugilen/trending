@@ -1373,36 +1373,36 @@ mod tests {
 
     #[test]
     fn rising_prefers_recent_velocity_over_lifetime_heat() {
-        store::clear();
-        let now = 1_700_000_000;
-        let window = window_for(now, 24);
-        // Old post: high lifetime heat (~50/h) but flat recently.
-        let old_flat = story("old_flat", 900.0, now - 18 * 3600);
-        // Younger post: modest lifetime heat (~20/h) but climbing fast in the last hour.
-        let climbing = story("climbing", 80.0, now - 4 * 3600);
-        store::record_history_for_test(
-            "old_flat",
-            vec![
-                signals::MetricSample { t: now - 3600, score: 890.0, extra: 0.0 },
-                signals::MetricSample { t: now - 1800, score: 895.0, extra: 0.0 },
-                signals::MetricSample { t: now, score: 900.0, extra: 0.0 },
-            ],
-        );
-        store::record_history_for_test(
-            "climbing",
-            vec![
-                signals::MetricSample { t: now - 3600, score: 10.0, extra: 0.0 },
-                signals::MetricSample { t: now - 1800, score: 40.0, extra: 0.0 },
-                signals::MetricSample { t: now, score: 80.0, extra: 0.0 },
-            ],
-        );
-        let feed = build_feed_with(&[old_flat, climbing], Source::Hn, Mode::Rising, window, 2, now, &FeedOptions::default());
-        assert_eq!(vec!["climbing", "old_flat"], feed.shown.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
-        // Climbing: +70 pts / 1h ≈ 70/h from snapshots; old_flat: +10/h.
-        assert!(feed.shown[0].heat > 60.0, "climbing heat={}", feed.shown[0].heat);
-        assert!(feed.shown[1].heat < 20.0, "old_flat heat={}", feed.shown[1].heat);
-        assert!(!feed.shown[0].spark.is_empty());
-        store::clear();
+        store::with_exclusive(|| {
+            let now = 1_700_000_000;
+            let window = window_for(now, 24);
+            // Old post: high lifetime heat (~50/h) but flat recently.
+            let old_flat = story("old_flat", 900.0, now - 18 * 3600);
+            // Younger post: modest lifetime heat (~20/h) but climbing fast in the last hour.
+            let climbing = story("climbing", 80.0, now - 4 * 3600);
+            store::record_history_for_test(
+                "old_flat",
+                vec![
+                    signals::MetricSample { t: now - 3600, score: 890.0, extra: 0.0 },
+                    signals::MetricSample { t: now - 1800, score: 895.0, extra: 0.0 },
+                    signals::MetricSample { t: now, score: 900.0, extra: 0.0 },
+                ],
+            );
+            store::record_history_for_test(
+                "climbing",
+                vec![
+                    signals::MetricSample { t: now - 3600, score: 10.0, extra: 0.0 },
+                    signals::MetricSample { t: now - 1800, score: 40.0, extra: 0.0 },
+                    signals::MetricSample { t: now, score: 80.0, extra: 0.0 },
+                ],
+            );
+            let feed = build_feed_with(&[old_flat, climbing], Source::Hn, Mode::Rising, window, 2, now, &FeedOptions::default());
+            assert_eq!(vec!["climbing", "old_flat"], feed.shown.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+            // Climbing: +70 pts / 1h ≈ 70/h from snapshots; old_flat: +10/h.
+            assert!(feed.shown[0].heat > 60.0, "climbing heat={}", feed.shown[0].heat);
+            assert!(feed.shown[1].heat < 20.0, "old_flat heat={}", feed.shown[1].heat);
+            assert!(!feed.shown[0].spark.is_empty());
+        });
     }
 
     #[test]

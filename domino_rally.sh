@@ -146,7 +146,8 @@ success_mark "All backend and frontend web integration tests passed!"
 step_header "3" "🁤" "Rust Core Kinetics, Stack Matching & Unit Tests"
 
 info_mark "Compiling Rust core and executing native test harness..."
-cargo test --manifest-path core/Cargo.toml || fail_mark "cargo test in core failed"
+# STORE/HISTORY are process-wide; keep Rust tests single-threaded.
+cargo test --manifest-path core/Cargo.toml -- --test-threads=1 || fail_mark "cargo test in core failed"
 success_mark "47/47 Rust core tests passed! (Snapshots, Velocity, Stack Profile & Briefing)"
 
 # ------------------------------------------------------------------------------
