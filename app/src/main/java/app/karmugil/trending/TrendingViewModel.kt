@@ -26,7 +26,12 @@ import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.Topic
+import app.karmugil.trending.logic.addInterest
+import app.karmugil.trending.logic.briefingItemCount
+import app.karmugil.trending.logic.briefingSinceSec
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.removeInterest
+import app.karmugil.trending.logic.shouldOpenRadarOnLaunch
 import app.karmugil.trending.notify.AlertCenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -146,7 +151,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun markBriefingCaughtUp() {
         val nowSec = System.currentTimeMillis() / 1000L
-        settings.update { it.copy(lastBriefingSeenSec = nowSec) }
+        settings.update { it.copy(lastBriefingSeenSec = nowSec, lastFeedVisitSec = nowSec) }
         val briefingIds = _briefing.value?.let { b ->
             (b.affectsYou + b.brokeOut + b.crossSource + b.forYou).map { it.id }
         } ?: emptyList()
@@ -156,6 +161,62 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             setSeen(next)
         }
         loadBriefing(overrideSinceSec = nowSec)
+    }
+
+    /**
+     * Load the briefing for launch and decide whether Radar should open first.
+     * Call once per Activity instance after onboarding.
+     */
+    suspend fun offerRadarOnLaunch(): Boolean {
+        val s = settings.value
+        if (!s.onboarded) return false
+        val nowSec = System.currentTimeMillis() / 1000L
+        val since = briefingSinceSec(s.lastFeedVisitSec, s.lastBriefingSeenSec)
+        val hnSlot = Slots.key(Source.HN, 24)
+        val ghSlot = Slots.key(Source.GH, 24, s.ghOfficial)
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                TrendingCore.briefing(
+                    sinceSec = since,
+                    nowSec = nowSec,
+                    hnSlot = hnSlot,
+                    ghSlot = ghSlot,
+                    stackDependencies = s.stackDependencies,
+                    interests = s.interests,
+                    sensitivity = s.sensitivity,
+                )
+            }
+            _briefing.value = result
+            shouldOpenRadarOnLaunch(
+                onboarded = s.onboarded,
+                lastFeedVisitSec = s.lastFeedVisitSec,
+                itemCount = briefingItemCount(result),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TrendingViewModel", "could not offer radar on launch", e)
+            false
+        }
+    }
+
+    /** Persist "last looked" when the user leaves the feed / app. */
+    fun recordFeedVisit() {
+        if (!settings.value.onboarded) return
+        val nowSec = System.currentTimeMillis() / 1000L
+        settings.update { it.copy(lastFeedVisitSec = nowSec) }
+    }
+
+    fun addInterestKeyword(word: String) {
+        settings.update {
+            it.copy(interests = addInterest(it.interests, word))
+        }
+    }
+
+    fun removeInterestKeyword(word: String) {
+        settings.update {
+            it.copy(interests = removeInterest(it.interests, word))
+        }
     }
 
     init {
@@ -209,6 +270,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         tickJob?.cancel()
         tickJob = null
         prefetchJob?.cancel()
+        recordFeedVisit()
     }
 
     fun selectSource(source: Source) {

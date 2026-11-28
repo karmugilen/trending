@@ -12,6 +12,10 @@
 - Android: remember the top feed tab (HN / Trending / New / Spikes) across app restarts.
 - Android: each tab's time window (1h / 6h / 12h / 24h, Today / This Week / This Month, Spikes
   ≤6h / ≤12h / ≤24h), list, filter, language and Spikes source/view are also remembered across restarts.
+- Android: after you leave and return, Radar opens first when there is new briefing content,
+  with a “Since … · N items” header and a Feed dismiss; otherwise the remembered tab stays.
+- Android: story long-press sheet can add/remove a topic keyword to local interests
+  (“More / less like this”).
 
 ### Changes
 - Android: new Settings → Charts section. Graph style picks Bars + line, Line, or Off; Chart data
@@ -23,12 +27,16 @@
   "Language" dropdown chip (GitHub tabs), and the Trending topics card is a "Topics" chip that
   opens a chip row on demand. The "Full activity charts" setting and the unused hour-bar
   filter are removed.
+- Android: Spikes strip keeps Created window chips; Source and Stories/Words move under a
+  “More filters” overflow chip.
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
 - Android: growth-chart maths moved out of the feed screen into `logic/Growth.kt`, and every
   cache slot key (`ui:*`, `watch:*`) now comes from `logic/Slots.kt`; both have JUnit tests
   (`GrowthTest`, `SlotsTest`, 21 tests).
+- Android: Radar-home offer and interest-keyword helpers in `logic/BriefingHome.kt` and
+  `logic/InterestKeyword.kt` with JUnit coverage.
 - Core: Spikes merge, ranking, cross-source dedupe and Spikes Words now live in `core/src/spikes.rs`
   (covered by `cargo test`) instead of the ViewModel; the Breakout widget and New Repos name
   dedupe use the same core code. Spikes Words now ignore Hacker News author names and GitHub
