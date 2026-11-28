@@ -51,8 +51,9 @@ data class GrowthSeries(
 }
 
 /**
- * Prefer real spark history; otherwise estimate when score/heat/period gain is meaningful.
- * Spikes uses estimates so every post can show a chart until history builds up.
+ * Prefer real spark history from on-device score snapshots (Rust [Story.spark]);
+ * otherwise estimate when score/heat/period gain is meaningful and [allowEstimate]
+ * is true ([ChartMethod.ESTIMATE]). Spikes keeps estimates until history builds up.
  */
 fun growthSeries(story: Story, nowSec: Long, allowEstimate: Boolean = true): GrowthSeries {
     if (story.id.startsWith("gh:trending:")) {

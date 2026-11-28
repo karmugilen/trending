@@ -177,6 +177,14 @@ pub fn import(slot: &str, json: &str) -> bool {
 #[cfg(test)]
 pub fn clear() {
     store().clear();
+    HISTORY.lock().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
+/// Record history for tests without going through ingest.
+#[cfg(test)]
+pub fn record_history_for_test(id: &str, samples: Vec<crate::signals::MetricSample>) {
+    let mut guard = HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+    guard.insert(id.to_string(), samples);
 }
 
 #[cfg(test)]
