@@ -5,6 +5,7 @@
 mod android;
 pub mod alerts;
 pub mod signals;
+pub mod spikes;
 pub mod store;
 pub mod topics;
 
@@ -391,9 +392,40 @@ pub fn feed_for_slot(slot: &str, mode: Mode, hours: i32, now: i64, opts: &FeedOp
             }
         }
         let total = if derived && source == Source::Hn { rows.len() as i64 } else { snap.total };
-        let feed = assemble(&rows, &earlier, source, mode, window, total, now, opts);
+        let mut feed = assemble(&rows, &earlier, source, mode, window, total, now, opts);
+        let new_repos = source == Source::Gh && !snap.stories.first().is_some_and(|s| s.id.starts_with("gh:trending:"));
+        if new_repos {
+            dedupe_repo_names(&mut feed);
+        }
         SlotFeed { feed, fetched: snap.fetched, stale: snap.origin > window.origin, derived }
     })
+}
+
+/// New Repos lists forks and mirrors of one project side by side. Keep one row
+/// per repo name (`tool` in `owner/tool`): most stars, then heat, then newest.
+fn dedupe_repo_names(feed: &mut Feed) {
+    let name = |row: &Shown| {
+        let title = row.title.trim();
+        title.split_once('/').map_or(title, |(_, repo)| repo).to_lowercase()
+    };
+    let rank = |row: &Shown| (row.score, row.heat, row.t);
+    let mut best: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (index, row) in feed.shown.iter().enumerate() {
+        let entry = best.entry(name(row)).or_insert(index);
+        let (a, b) = (rank(&feed.shown[*entry]), rank(row));
+        if b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)).then(b.2.cmp(&a.2)).is_gt() {
+            *entry = index;
+        }
+    }
+    let keep: HashSet<usize> = best.into_values().collect();
+    let before = feed.shown.len();
+    let mut index = 0;
+    feed.shown.retain(|_| {
+        index += 1;
+        keep.contains(&(index - 1))
+    });
+    let dropped = before - feed.shown.len();
+    feed.matching = feed.shown.len().max(feed.matching.saturating_sub(dropped));
 }
 
 const HN_FIELDS: &str = "title,url,points,num_comments,created_at_i,author,objectID";
@@ -462,8 +494,13 @@ pub fn discussions_json(body: &str, skip_id: &str) -> String {
 const DISCUSSIONS_MAX: usize = 8;
 
 pub fn canonical_repo(url: &str, title: &str) -> Option<(String, String)> {
-    let target = if url.contains("github.com/") { url } else { title };
-    if let Some(pos) = target.find("github.com/") {
+    // ASCII lowercasing keeps byte offsets, so a match in `lower` indexes `target`.
+    let marker = |text: &str| text.to_ascii_lowercase().find("github.com/");
+    let (target, found) = match marker(url) {
+        Some(pos) => (url, Some(pos)),
+        None => (title, marker(title)),
+    };
+    if let Some(pos) = found {
         let path = &target[pos + 11..];
         let mut parts = path.split('/');
         let owner = parts.next()?;

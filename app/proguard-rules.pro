@@ -1,8 +1,8 @@
 # JNI names are the class and method names. R8 must not rename them.
--keep class app.omalauncher.trending.core.TrendingCore {
+-keep class app.karmugil.trending.core.TrendingCore {
     native <methods>;
 }
--keepclassmembers class app.omalauncher.trending.core.TrendingCore {
+-keepclassmembers class app.karmugil.trending.core.TrendingCore {
     native <methods>;
 }
 

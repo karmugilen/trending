@@ -1,0 +1,170 @@
+package app.karmugil.trending.logic
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Unit tests for [growthSeries], [GrowthSeries], [ChartStyle], and [ChartMethod].
+ */
+class GrowthTest {
+
+    private fun story(
+        id: String = "hn:1",
+        score: Double = 100.0,
+        extra: Double = 0.0,
+        meta: String = "",
+        t: Long = 1_700_000_000L,
+        heat: Double = 5.0,
+        flags: Int = 0,
+        spark: List<Double> = emptyList(),
+    ): Story = Story(
+        id = id,
+        title = "Test",
+        url = "https://example.com",
+        talk = "",
+        score = score,
+        extra = extra,
+        meta = meta,
+        blurb = "",
+        t = t,
+        heat = heat,
+        flags = flags,
+        spark = spark,
+    )
+
+    @Test
+    fun realSparkCoveringGrowth_isMeasuredAndMatchesCumulative() {
+        val spark = listOf(0.0, 20.0, 40.0, 60.0, 80.0, 100.0)
+        val s = story(score = 100.0, spark = spark)
+        val series = growthSeries(s, nowSec = s.t + 3600)
+
+        assertTrue(series.measured)
+        assertEquals(spark.map { it.toFloat() }, series.cumulative)
+        assertTrue(series.delta >= 0f)
+        assertTrue(series.rates.any { it > 0f })
+        assertTrue(series.spikeMask.any { it })
+    }
+
+    @Test
+    fun flatRecentOnlySpark_fallsBackToEstimate_whenAllowEstimate() {
+        // High floor, tiny tip delta — does not cover full growth of a ~968-pt post.
+        val spark = listOf(962.0, 964.0, 966.0, 968.0)
+        val s = story(score = 968.0, heat = 10.0, spark = spark)
+        val series = growthSeries(s, nowSec = s.t + 6 * 3600, allowEstimate = true)
+
+        assertFalse(series.measured)
+        assertTrue(series.cumulative.isNotEmpty())
+        assertTrue(series.delta >= 0f)
+        assertTrue(series.rates.any { it > 0f })
+        assertTrue(series.spikeMask.any { it })
+    }
+
+    @Test
+    fun flatRecentOnlySpark_returnsEmpty_whenAllowEstimateFalse() {
+        val spark = listOf(962.0, 964.0, 966.0, 968.0)
+        val s = story(score = 968.0, heat = 10.0, spark = spark)
+        val series = growthSeries(s, nowSec = s.t + 6 * 3600, allowEstimate = false)
+
+        assertEquals(GrowthSeries.EMPTY, series)
+    }
+
+    @Test
+    fun ghTrending_withTinyMetrics_returnsEmpty() {
+        val s = story(
+            id = "gh:trending:owner/repo",
+            score = 0.5,
+            extra = 0.5,
+            heat = 0.5,
+        )
+        val series = growthSeries(s, nowSec = 1_700_000_000L, allowEstimate = true)
+
+        assertEquals(GrowthSeries.EMPTY, series)
+    }
+
+    @Test
+    fun ghTrending_withAllowEstimateFalse_returnsEmpty() {
+        val s = story(
+            id = "gh:trending:owner/busy-repo",
+            score = 12_000.0,
+            extra = 400.0,
+            heat = 50.0,
+            meta = "TypeScript",
+        )
+        val series = growthSeries(s, nowSec = 1_700_000_000L, allowEstimate = false)
+
+        assertEquals(GrowthSeries.EMPTY, series)
+    }
+
+    @Test
+    fun estimates_areDeterministic_andDifferById() {
+        val now = 1_700_010_000L
+        val a = story(id = "hn:alpha", score = 200.0, heat = 12.0, t = now - 8 * 3600)
+        val b = story(id = "hn:beta", score = 200.0, heat = 12.0, t = now - 8 * 3600)
+
+        val a1 = growthSeries(a, nowSec = now, allowEstimate = true)
+        val a2 = growthSeries(a, nowSec = now, allowEstimate = true)
+        val b1 = growthSeries(b, nowSec = now, allowEstimate = true)
+
+        assertFalse(a1.measured)
+        assertEquals(a1, a2)
+        assertNotEquals(a1.cumulative, b1.cumulative)
+        assertTrue(a1.delta >= 0f)
+        assertTrue(b1.delta >= 0f)
+        assertTrue(a1.rates.any { it > 0f })
+        assertTrue(a1.spikeMask.any { it })
+    }
+
+    @Test
+    fun ghTrending_estimate_hasPositiveDeltaAndSpike() {
+        val s = story(
+            id = "gh:trending:owner/cool-repo",
+            score = 8_000.0,
+            extra = 320.0,
+            heat = 40.0,
+            meta = "Rust",
+            t = 0L,
+        )
+        val series = growthSeries(s, nowSec = 1_700_000_000L, allowEstimate = true)
+
+        assertFalse(series.measured)
+        assertTrue(series.cumulative.isNotEmpty())
+        assertTrue(series.delta >= 0f)
+        assertTrue(series.rates.any { it > 0f })
+        assertTrue(series.spikeMask.any { it })
+    }
+
+    @Test
+    fun chartStyle_from_roundTrips_andFallsBackToBars() {
+        for (style in ChartStyle.entries) {
+            assertEquals(style, ChartStyle.from(style.key))
+        }
+        assertEquals(ChartStyle.BARS, ChartStyle.from(null))
+        assertEquals(ChartStyle.BARS, ChartStyle.from(""))
+        assertEquals(ChartStyle.BARS, ChartStyle.from("unknown-style"))
+    }
+
+    @Test
+    fun chartMethod_from_roundTrips_andFallsBackToEstimate() {
+        for (method in ChartMethod.entries) {
+            assertEquals(method, ChartMethod.from(method.key))
+        }
+        assertEquals(ChartMethod.ESTIMATE, ChartMethod.from(null))
+        assertEquals(ChartMethod.ESTIMATE, ChartMethod.from(""))
+        assertEquals(ChartMethod.ESTIMATE, ChartMethod.from("unknown-method"))
+        assertTrue(ChartMethod.ESTIMATE.allowEstimate)
+        assertFalse(ChartMethod.MEASURED.allowEstimate)
+    }
+
+    @Test
+    fun growthSeriesEmpty_hasZeroDeltaAndEmptyLists() {
+        assertTrue(GrowthSeries.EMPTY.cumulative.isEmpty())
+        assertTrue(GrowthSeries.EMPTY.rates.isEmpty())
+        assertTrue(GrowthSeries.EMPTY.spikeMask.isEmpty())
+        assertEquals(0f, GrowthSeries.EMPTY.delta, 0f)
+        assertFalse(GrowthSeries.EMPTY.measured)
+        assertEquals(0, GrowthSeries.EMPTY.spikeCount)
+    }
+}

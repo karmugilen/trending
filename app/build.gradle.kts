@@ -25,15 +25,17 @@ fun signingValue(env: String, prop: String, fileKey: String): String? =
         ?: keystoreProps.getProperty(fileKey)?.takeIf { it.isNotBlank() }
 
 android {
-    namespace = "app.omalauncher.trending"
+    namespace = "app.karmugil.trending"
     compileSdk = 36
 
     defaultConfig {
+        // Keep the installed package id so release updates preserve on-device data.
+        // Kotlin/R namespace can stay app.karmugil.trending; applicationId is what Android stores.
         applicationId = "app.omalauncher.trending"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.5.2"
+        versionCode = 10
+        versionName = "2.0.0"
     }
 
     val allAbis = project.hasProperty("allAbis")
@@ -116,6 +118,10 @@ android {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
         jniLibs { useLegacyPackaging = false }
     }
+    testOptions {
+        // Real org.json on the unit-test classpath (see testImplementation below).
+        unitTests.isReturnDefaultValues = true
+    }
 
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
 }
@@ -147,7 +153,15 @@ data class RustTargetConfig(
 )
 
 val allAbis = project.hasProperty("allAbis")
-val rustTargets = if (allAbis) {
+// Play bundles (bundleRelease) ship arm64, 32-bit arm and x86_64 (Chromebooks/emulators); Play serves each phone only its own.
+val playBundle = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
+val rustTargets = if (playBundle && !allAbis) {
+    listOf(
+        RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang"),
+        RustTargetConfig("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi26-clang"),
+        RustTargetConfig("x86_64", "x86_64-linux-android", "x86_64-linux-android26-clang"),
+    )
+} else if (allAbis) {
     listOf(
         RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang"),
         RustTargetConfig("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi26-clang"),
@@ -222,4 +236,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is stubbed in JVM unit tests; use the real library there.
+    testImplementation("org.json:json:20240303")
 }

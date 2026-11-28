@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- Android: World feed tab (first) shows Wikipedia “In the news” and “Most read” with view
+  growth sparks, offline cache, pull-to-refresh, and CC BY-SA attribution. New installs land
+  on World; returning users keep their last remembered tab.
+- Android: first-run onboarding (welcome → interests → optional daily brief); upgrades skip it.
+- Android: plain-language “why it’s trending” line on unread story cards (from score, age, flags).
+- Android: optional daily brief notification (scheduled locally); Settings can change the time.
+- Android: remember the top feed tab (HN / Trending / New / Spikes) across app restarts.
+- Android: each tab's time window (1h / 6h / 12h / 24h, Today / This Week / This Month, Spikes
+  ≤6h / ≤12h / ≤24h), list, filter, language and Spikes source/view are also remembered across restarts.
+
+### Changes
+- Android: new Settings → Charts section. Graph style picks Bars + line, Line, or Off; Chart data
+  picks Real + estimated (default) or Real history only. Growth charts are taller (48dp) and kept
+  on by default.
+- Android: primary feed tabs are scrollable chips so World / HN / Trending / New / Spikes stay
+  readable on narrow phones.
+- Android: the feed starts right under the controls. The Language Breakdown card is now a
+  "Language" dropdown chip (GitHub tabs), and the Trending topics card is a "Topics" chip that
+  opens a chip row on demand. The "Full activity charts" setting and the unused hour-bar
+  filter are removed.
+- Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
+
+### Internal
+- Android: growth-chart maths moved out of the feed screen into `logic/Growth.kt`, and every
+  cache slot key (`ui:*`, `watch:*`) now comes from `logic/Slots.kt`; both have JUnit tests
+  (`GrowthTest`, `SlotsTest`, 21 tests).
+- Core: Spikes merge, ranking, cross-source dedupe and Spikes Words now live in `core/src/spikes.rs`
+  (covered by `cargo test`) instead of the ViewModel; the Breakout widget and New Repos name
+  dedupe use the same core code. Spikes Words now ignore Hacker News author names and GitHub
+  repo owners, and repo links are matched case-insensitively.
+
 ## 1.5.2 (versionCode 9)
 
 **Heads-up:** releases are now signed with a private release key instead of the public

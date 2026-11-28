@@ -7,7 +7,12 @@ MODE="${1:-release}"
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
-if [ "$MODE" = "release" ]; then
+if [ "$MODE" = "bundle" ]; then
+    echo "[Targeted Build] Building Play App Bundle (arm64-v8a, armeabi-v7a, x86_64)..."
+    ./gradlew :app:bundleRelease --daemon -Dorg.gradle.parallel=true -Dorg.gradle.caching=true
+    echo "[Targeted Build] Upload: app/build/outputs/bundle/release/app-release.aab"
+    exit 0
+elif [ "$MODE" = "release" ]; then
     echo "[Targeted Build] Running Release assemble..."
     ./gradlew :app:assembleRelease --daemon -Dorg.gradle.parallel=true -Dorg.gradle.caching=true
     if [ -f "app/build/outputs/apk/release/app-arm64-v8a-release.apk" ]; then
@@ -34,6 +39,7 @@ fi
 if [ -f "$APK" ]; then
     echo "[Targeted Build] Installing to connected device ($APK)..."
     adb install -r "$APK"
-    adb shell am start -n app.omalauncher.trending/.MainActivity
+    # applicationId can differ from the Kotlin namespace (R/classes).
+    adb shell am start -n app.omalauncher.trending/app.karmugil.trending.MainActivity
     echo "[Targeted Build] Complete."
 fi

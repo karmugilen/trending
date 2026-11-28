@@ -88,7 +88,7 @@ Requires Android 8.0 (API 26) or higher.
 ```
 trending/
 ├── app/                  # Android Native Client (Kotlin + Jetpack Compose)
-│   └── src/main/java/app/omalauncher/trending/
+│   └── src/main/java/app/karmugil/trending/
 │       ├── ui/           # Screens, Components, Theme, Charts
 │       ├── data/         # SettingsStore, Preferences, Disk Cache
 │       ├── worker/       # WorkManager Background Radar

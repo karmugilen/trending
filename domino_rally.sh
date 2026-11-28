@@ -208,7 +208,7 @@ echo -e "${BOLD}${GREEN}========================================================
 echo -e "\n${BOLD}Package Details:${RESET}"
 echo -e "  • ${BOLD}APK Path:${RESET}       ${CYAN}$TARGET_APK${RESET}"
 echo -e "  • ${BOLD}Version:${RESET}        ${VERSION} (versionCode ${VERSION_CODE})"
-echo -e "  • ${BOLD}Package ID:${RESET}     app.omalauncher.trending"
+echo -e "  • ${BOLD}Package ID:${RESET}     app.karmugil.trending"
 echo -e "  • ${BOLD}Size:${RESET}           $APK_SIZE"
 echo -e "  • ${BOLD}Signature:${RESET}      v2 signed with your release key"
 

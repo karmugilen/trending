@@ -1,0 +1,5 @@
+• New World tab with today's top news from Wikipedia
+• Welcome setup: pick your interests
+• Daily brief notification at a time you choose
+• Plain-language cards that explain why a story is trending
+• Privacy policy, share and feedback links in Settings → About

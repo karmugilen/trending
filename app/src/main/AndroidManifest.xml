@@ -41,7 +41,7 @@
             android:label="@string/breakout_widget_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="app.omalauncher.trending.widget.BREAKOUT_REFRESH" />
+                <action android:name="app.karmugil.trending.widget.BREAKOUT_REFRESH" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
