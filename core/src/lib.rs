@@ -27,7 +27,7 @@ pub enum Source {
 pub enum Mode {
     Hot = 0,
     New = 1,
-    /// Points or stars per hour, so young fast climbers come first.
+    /// Recent velocity from score snapshots when available, else lifetime heat.
     Rising = 2,
 }
 
@@ -271,7 +271,8 @@ fn assemble(
     let mut hidden = 0;
     let mut inside: Vec<(&Story, &Pre)> = Vec::with_capacity(rows.len());
     let mut counts = Counts::default();
-    let mut listed: Vec<(&Story, signals::Signals)> = Vec::with_capacity(rows.len());
+    let mut listed: Vec<(&Story, signals::Signals, Vec<signals::MetricSample>)> =
+        Vec::with_capacity(rows.len());
     let bucket_of = |t: i64| -> Option<i32> {
         if t >= window.origin && t < end {
             let raw = (((t - window.origin) as f64) / (window.step as f64)).floor() as i32;
@@ -304,7 +305,10 @@ fn assemble(
         {
             continue;
         }
-        let sig = signals::read_pre(story, pre, source, now, &opts.interests, opts.sensitivity);
+        let mut sig = signals::read_pre(story, pre, source, now, &opts.interests, opts.sensitivity);
+        // Prefer recent velocity from on-device snapshots when enough history exists.
+        let samples = store::get_history(&story.id);
+        apply_snapshot_signals(&mut sig, story, source, now, opts.sensitivity, &samples);
         let unread = !opts.seen.contains(&story.id);
         counts.security += (sig.flags & signals::FLAG_SECURITY != 0) as usize;
         counts.interest += (sig.flags & signals::FLAG_INTEREST != 0) as usize;
@@ -313,7 +317,7 @@ fn assemble(
         if (opts.only != 0 && sig.flags & opts.only == 0) || (opts.unread_only && !unread) {
             continue;
         }
-        listed.push((story, sig));
+        listed.push((story, sig, samples));
     }
     let matching = listed.len();
     // Stable sorts, so ties keep arrival order.
@@ -322,18 +326,18 @@ fn assemble(
         match mode {
             Mode::Hot => listed.sort_by(|a, b| b.0.score.total_cmp(&a.0.score)),
             Mode::New => listed.sort_by(|a, b| b.0.t.cmp(&a.0.t)),
+            // Rising: ranking heat is recent velocity when snapshots exist, else lifetime heat.
             Mode::Rising => listed.sort_by(|a, b| b.1.heat.total_cmp(&a.1.heat)),
         }
     }
     listed.truncate(opts.limit.clamp(1, SHOWN_MAX));
     let shown: Vec<Shown> = listed
         .into_iter()
-        .map(|(story, sig)| {
+        .map(|(story, sig, samples)| {
             let domain = match source {
                 Source::Hn if story.url != story.talk => domain_of(&story.url),
                 _ => String::new(),
             };
-            let samples = store::get_history(&story.id);
             let spark = signals::spark_scores_for_samples(&samples, 8);
             let sparkline = signals::sparkline_for_samples(&samples, 8);
             let cross = source == Source::Hn && canonical_repo(&story.url, &story.title).is_some();
@@ -363,6 +367,37 @@ fn assemble(
 
 fn max_or_one(values: impl Iterator<Item = f64>) -> f64 {
     values.fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |best| best.max(v)))).unwrap_or(1.0)
+}
+
+/// Overlay recent velocity from score snapshots onto lifetime heat / rising flags.
+/// When snapshots are too sparse, [sig] stays on lifetime heat.
+fn apply_snapshot_signals(
+    sig: &mut signals::Signals,
+    story: &Story,
+    source: Source,
+    now: i64,
+    sensitivity: u8,
+    samples: &[signals::MetricSample],
+) {
+    let lifetime = sig.heat;
+    if !signals::has_recent_velocity(samples, now, signals::VELOCITY_WINDOW_SECS) {
+        return;
+    }
+    let heat = signals::kinetic_velocity(samples, now, signals::VELOCITY_WINDOW_SECS);
+    sig.heat = heat;
+    let age = signals::age_hours(story.t, now);
+    // Re-evaluate rising with velocity instead of lifetime heat.
+    if signals::breaking_bar(source, sensitivity).clears(story.score, heat, age) {
+        sig.flags |= signals::FLAG_RISING;
+    } else {
+        sig.flags &= !signals::FLAG_RISING;
+    }
+    if signals::is_accelerating(samples, now) {
+        sig.flags |= signals::FLAG_ACCELERATING;
+    }
+    if signals::is_accelerating(samples, now) || heat >= 25.0 || lifetime >= 35.0 {
+        sig.flags |= signals::FLAG_BREAKOUT;
+    }
 }
 
 pub struct SlotFeed {
@@ -569,13 +604,9 @@ pub fn generate_briefing(
         }
         let mut sig = signals::read_pre(&story, &pre, source, now_sec, interests, sensitivity);
         let samples = store::get_history(&story.id);
+        apply_snapshot_signals(&mut sig, &story, source, now_sec, sensitivity, &samples);
         let spark = signals::spark_scores_for_samples(&samples, 8);
         sig.sparkline = signals::sparkline_for_samples(&samples, 8);
-
-        let vel = signals::kinetic_velocity(&samples, now_sec, 3600);
-        if signals::is_accelerating(&samples, now_sec) || vel >= 25.0 || sig.heat >= 35.0 {
-            sig.flags |= signals::FLAG_BREAKOUT;
-        }
 
         if let Some(pkg) = stack.matches(&pre.norm) {
             sig.affects_stack = pkg.clone();
@@ -1322,6 +1353,7 @@ mod tests {
 
     #[test]
     fn rising_sorts_by_points_per_hour_and_flags_rows() {
+        store::clear();
         let now = 1_700_000_000;
         let window = window_for(now, 24);
         let old_big = story("big", 900.0, now - 18 * 3600);
@@ -1337,6 +1369,40 @@ mod tests {
         assert_eq!("chrome", feed.shown[2].matched);
         let json = feed_json_at(&feed, 5, true);
         assert!(json.contains("\"heat\":120.0") && json.contains("\"stale\":true") && json.contains("\"title\":\"young\""));
+    }
+
+    #[test]
+    fn rising_prefers_recent_velocity_over_lifetime_heat() {
+        store::clear();
+        let now = 1_700_000_000;
+        let window = window_for(now, 24);
+        // Old post: high lifetime heat (~50/h) but flat recently.
+        let old_flat = story("old_flat", 900.0, now - 18 * 3600);
+        // Younger post: modest lifetime heat (~20/h) but climbing fast in the last hour.
+        let climbing = story("climbing", 80.0, now - 4 * 3600);
+        store::record_history_for_test(
+            "old_flat",
+            vec![
+                signals::MetricSample { t: now - 3600, score: 890.0, extra: 0.0 },
+                signals::MetricSample { t: now - 1800, score: 895.0, extra: 0.0 },
+                signals::MetricSample { t: now, score: 900.0, extra: 0.0 },
+            ],
+        );
+        store::record_history_for_test(
+            "climbing",
+            vec![
+                signals::MetricSample { t: now - 3600, score: 10.0, extra: 0.0 },
+                signals::MetricSample { t: now - 1800, score: 40.0, extra: 0.0 },
+                signals::MetricSample { t: now, score: 80.0, extra: 0.0 },
+            ],
+        );
+        let feed = build_feed_with(&[old_flat, climbing], Source::Hn, Mode::Rising, window, 2, now, &FeedOptions::default());
+        assert_eq!(vec!["climbing", "old_flat"], feed.shown.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+        // Climbing: +70 pts / 1h ≈ 70/h from snapshots; old_flat: +10/h.
+        assert!(feed.shown[0].heat > 60.0, "climbing heat={}", feed.shown[0].heat);
+        assert!(feed.shown[1].heat < 20.0, "old_flat heat={}", feed.shown[1].heat);
+        assert!(!feed.shown[0].spark.is_empty());
+        store::clear();
     }
 
     #[test]

@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Features
+- Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity
+  (points/stars gained ~last hour) when history exists, falling back to lifetime heat;
+  WatchWorker and feed refresh upsert samples (≈14-day prune); growth charts keep preferring
+  real snapshot sparks over estimates when ChartMethod allows.
 - Android: World feed tab (first) shows Wikipedia “In the news” and “Most read” with view
   growth sparks, offline cache, pull-to-refresh, and CC BY-SA attribution. New installs land
   on World; returning users keep their last remembered tab.

@@ -9,10 +9,15 @@ import java.io.File
  * Keeps Rust's parsed slots on disk, so a cold start shows the last feed
  * at once and the app still has something to show offline. Files hold the
  * compact parsed rows, not the raw API pages.
+ *
+ * Score history lives in [SnapshotStore] (SQLite). The older
+ * `metric_history.json` is imported once then removed.
  */
 class FeedCache(context: Context) {
-    private val dir = File(context.applicationContext.cacheDir, "feeds")
-    private val historyFile = File(context.applicationContext.cacheDir, "metric_history.json")
+    private val appContext = context.applicationContext
+    private val dir = File(appContext.cacheDir, "feeds")
+    private val historyFile = File(appContext.cacheDir, "metric_history.json")
+    private val snapshots = SnapshotStore.get(appContext)
 
     /** Load [slot] from disk into Rust unless Rust already has something newer. */
     fun restore(slot: String): Boolean {
@@ -27,27 +32,54 @@ class FeedCache(context: Context) {
         }
     }
 
-    /** Restore score-over-time samples so growth charts keep improving across launches. */
+    /**
+     * Restore score-over-time samples so Rising velocity and growth charts
+     * keep improving across launches and worker runs.
+     */
     fun restoreHistory() {
-        if (!historyFile.isFile) return
+        migrateLegacyHistoryJson()
         try {
-            TrendingCore.importHistory(historyFile.readText())
+            val json = snapshots.exportHistoryJson()
+            if (json.isNotBlank() && json != "{}") {
+                TrendingCore.importHistory(json)
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "dropping unreadable metric history", e)
-            historyFile.delete()
+            Log.w(TAG, "could not restore snapshot history", e)
         }
     }
 
+    /**
+     * Persist Rust's in-memory metric history into SQLite and prune old rows.
+     * Call after a successful ingest (UI refresh or [WatchWorker]).
+     */
     fun saveHistory() {
         try {
             val json = TrendingCore.exportHistory()
             if (json.isBlank() || json == "{}") return
-            dir.mkdirs()
-            val tmp = File(historyFile.parentFile, "${historyFile.name}.tmp")
-            tmp.writeText(json)
-            if (!tmp.renameTo(historyFile)) tmp.delete()
+            snapshots.replaceFromHistoryJson(json)
         } catch (e: Exception) {
-            Log.w(TAG, "could not cache metric history", e)
+            Log.w(TAG, "could not save snapshot history", e)
+        }
+    }
+
+    /** One-shot move from the old cache JSON into SQLite. */
+    private fun migrateLegacyHistoryJson() {
+        if (!historyFile.isFile) return
+        try {
+            val text = historyFile.readText()
+            if (text.isNotBlank() && text != "{}") {
+                // Seed Rust first so coalesce/merge with any in-memory samples works,
+                // then write the combined map to SQLite via saveHistory later — or now.
+                TrendingCore.importHistory(text)
+                val merged = TrendingCore.exportHistory()
+                if (merged.isNotBlank() && merged != "{}") {
+                    snapshots.replaceFromHistoryJson(merged)
+                }
+            }
+            historyFile.delete()
+        } catch (e: Exception) {
+            Log.w(TAG, "dropping unreadable legacy metric history", e)
+            historyFile.delete()
         }
     }
 

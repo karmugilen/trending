@@ -1,0 +1,210 @@
+package app.karmugil.trending.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * On-device score history for Rising velocity and growth charts.
+ * Rows are `(id, t, score, extra)`; older than [KEEP_DAYS] are pruned.
+ * Local only — nothing leaves the device.
+ */
+class SnapshotStore private constructor(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE (
+                id TEXT NOT NULL,
+                t INTEGER NOT NULL,
+                score REAL NOT NULL,
+                extra REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (id, t)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_snapshots_t ON $TABLE(t)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1 is the first schema.
+    }
+
+    /**
+     * Insert or replace samples. Coalesces a point that lands within [COALESCE_SECS]
+     * of the previous sample for the same id (updates that row instead).
+     */
+    fun upsert(samples: List<Sample>, nowSec: Long = System.currentTimeMillis() / 1000) {
+        if (samples.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (s in samples) {
+                if (s.id.isBlank() || s.t <= 0L) continue
+                val last = latestFor(db, s.id)
+                if (last != null && s.t - last.t < COALESCE_SECS) {
+                    db.delete(TABLE, "id = ? AND t = ?", arrayOf(s.id, last.t.toString()))
+                    insert(db, s.copy(t = s.t.coerceAtLeast(last.t)))
+                } else {
+                    insert(db, s)
+                }
+            }
+            prune(db, nowSec)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replace history for many ids from Rust's export JSON map. */
+    fun replaceFromHistoryJson(json: String, nowSec: Long = System.currentTimeMillis() / 1000) {
+        if (json.isBlank() || json == "{}") return
+        val root = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            Log.w(TAG, "bad history json", e)
+            return
+        }
+        val batch = ArrayList<Sample>(256)
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val arr = root.optJSONArray(id) ?: continue
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val t = o.optLong("t", 0L)
+                if (t <= 0L) continue
+                batch.add(
+                    Sample(
+                        id = id,
+                        t = t,
+                        score = o.optDouble("score", 0.0),
+                        extra = o.optDouble("extra", 0.0),
+                    ),
+                )
+            }
+        }
+        if (batch.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // Full sync from core: drop then insert so deletions/prunes stick.
+            db.delete(TABLE, null, null)
+            for (s in batch) {
+                insert(db, s)
+            }
+            prune(db, nowSec)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** JSON map `{ id: [{t,score,extra}, ...] }` for [TrendingCore.importHistory]. */
+    fun exportHistoryJson(): String {
+        val db = readableDatabase
+        val byId = LinkedHashMap<String, JSONArray>()
+        db.rawQuery(
+            "SELECT id, t, score, extra FROM $TABLE ORDER BY id ASC, t ASC",
+            null,
+        ).use { c ->
+            val iId = c.getColumnIndexOrThrow("id")
+            val iT = c.getColumnIndexOrThrow("t")
+            val iScore = c.getColumnIndexOrThrow("score")
+            val iExtra = c.getColumnIndexOrThrow("extra")
+            while (c.moveToNext()) {
+                val id = c.getString(iId)
+                val arr = byId.getOrPut(id) { JSONArray() }
+                arr.put(
+                    JSONObject()
+                        .put("t", c.getLong(iT))
+                        .put("score", c.getDouble(iScore))
+                        .put("extra", c.getDouble(iExtra)),
+                )
+            }
+        }
+        if (byId.isEmpty()) return "{}"
+        val root = JSONObject()
+        for ((id, arr) in byId) {
+            root.put(id, arr)
+        }
+        return root.toString()
+    }
+
+    fun prune(nowSec: Long = System.currentTimeMillis() / 1000) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            prune(db, nowSec)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun count(): Long {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE", null).use { c ->
+            return if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    private fun insert(db: SQLiteDatabase, s: Sample) {
+        val values = ContentValues().apply {
+            put("id", s.id)
+            put("t", s.t)
+            put("score", s.score)
+            put("extra", s.extra)
+        }
+        db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun latestFor(db: SQLiteDatabase, id: String): Sample? {
+        db.rawQuery(
+            "SELECT id, t, score, extra FROM $TABLE WHERE id = ? ORDER BY t DESC LIMIT 1",
+            arrayOf(id),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return Sample(
+                id = c.getString(0),
+                t = c.getLong(1),
+                score = c.getDouble(2),
+                extra = c.getDouble(3),
+            )
+        }
+    }
+
+    private fun prune(db: SQLiteDatabase, nowSec: Long) {
+        val cutoff = nowSec - KEEP_DAYS * 86_400L
+        db.delete(TABLE, "t < ?", arrayOf(cutoff.toString()))
+    }
+
+    data class Sample(
+        val id: String,
+        val t: Long,
+        val score: Double,
+        val extra: Double = 0.0,
+    )
+
+    companion object {
+        private const val TAG = "SnapshotStore"
+        private const val DB_NAME = "score_snapshots.db"
+        private const val DB_VERSION = 1
+        private const val TABLE = "snapshots"
+        /** Keep about two weeks of samples (IDEA Phase 1). */
+        const val KEEP_DAYS = 14
+        /** Match Rust [store::record_history] coalesce window. */
+        private const val COALESCE_SECS = 180L
+
+        @Volatile private var instance: SnapshotStore? = null
+
+        fun get(context: Context): SnapshotStore =
+            instance ?: synchronized(this) {
+                instance ?: SnapshotStore(context).also { instance = it }
+            }
+    }
+}

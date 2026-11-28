@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.karmugil.trending.core.GhQuery
 import app.karmugil.trending.core.TrendingCore
+import app.karmugil.trending.data.FeedCache
 import app.karmugil.trending.data.FeedClient
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.logic.Slots
@@ -17,6 +18,14 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun doWork(): Result {
         val settings = SettingsStore.get(applicationContext).value
         if (!settings.notify) return Result.success()
+
+        val cache = FeedCache(applicationContext)
+        // Load prior score snapshots so ingest can append velocity history.
+        try {
+            cache.restoreHistory()
+        } catch (e: Exception) {
+            Log.w("WatchWorker", "could not restore snapshot history", e)
+        }
 
         val now = System.currentTimeMillis() / 1000
         val dayAgo = now - 24 * 3600
@@ -55,6 +64,13 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         }
 
         if (slots.isNotEmpty()) {
+            // Persist score snapshots from this poll (Rising velocity + charts).
+            try {
+                cache.saveHistory()
+                slots.forEach { cache.save(it) }
+            } catch (e: Exception) {
+                Log.w("WatchWorker", "could not save snapshots", e)
+            }
             AlertCenter.get(applicationContext).check(slots)
             try {
                 app.karmugil.trending.widget.BreakoutWidgetProvider.refreshAll(applicationContext)
