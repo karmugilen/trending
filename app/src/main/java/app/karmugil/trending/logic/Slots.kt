@@ -56,7 +56,17 @@ object Slots {
     fun fetchHours(source: Source, hours: Int): Int =
         if (source == Source.HN) HN_FETCH_HOURS else hours
 
-    /** `?since=` value on github.com/trending for an official window. */
+    /**
+     * Lookback hours for engagement Trending Search (Today / This week / This month).
+     * Replaces the old github.com/trending `?since=` daily|weekly|monthly mapping.
+     */
+    fun engagementLookbackHours(hours: Int): Int = when (hours) {
+        24 -> 24 * 30 // ~month
+        6 -> 24 * 7   // ~week
+        else -> 24    // day
+    }
+
+    /** Legacy helper kept for tests; HTML trending is no longer fetched. */
     fun officialSince(hours: Int): String = when (hours) {
         24 -> "monthly"
         6 -> "weekly"

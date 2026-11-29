@@ -1,9 +1,8 @@
-//! On-device GitHub Trending momentum when github.com/trending freezes.
+//! On-device GitHub engagement ranking (Trendshift-style, no middleman).
 //!
-//! Inspired by Trendshift's repository-engagements idea: rank by **gained**
-//! engagement over a window (stars first, forks second), not by a stuck HTML
-//! order. Discovery supplements come from New Repos + HN→GitHub links already
-//! on the device — no third-party middleman.
+//! The Trending tab no longer uses github.com/trending HTML order. It ranks by
+//! **gained** engagement (star velocity / stars-per-age, forks weighted) and
+//! always merges rising Search + New Repos + HN→GitHub links already on device.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,16 +10,21 @@ use crate::signals::{self, MetricSample};
 use crate::store::{self, Snapshot};
 use crate::{canonical_repo, FeedOptions, Shown, Source, Story, SlotFeed};
 
-/// Same official repo set for this long → treat the list as frozen.
-pub const FREEZE_AFTER_SECS: i64 = 20 * 3600;
-
 /// Fork gains count at this weight relative to star gains (Trendshift-style multi-signal).
 const FORK_WEIGHT: f64 = 0.35;
 
-/// How many non-official breakouts to weave into a frozen Trending list.
-const SUPPLEMENT_MAX: usize = 12;
+/// How many non-primary breakouts to weave into the Trending list.
+const SUPPLEMENT_MAX: usize = 16;
 
-/// Stable fingerprint of the official selection (order-independent).
+/// Minimum engagement (or star count) to accept a New Repos supplement.
+const NEW_MIN_ENGAGEMENT: f64 = 5.0;
+const NEW_MIN_STARS: f64 = 40.0;
+
+/// Minimum HN points (or engagement) to accept an HN→GitHub supplement.
+const HN_MIN_SCORE: f64 = 25.0;
+
+/// Stable fingerprint of a repo set (order-independent). Used when legacy HTML
+/// trending rows are still in a slot from an older install.
 pub fn set_fingerprint(stories: &[Story]) -> String {
     let mut ids: Vec<&str> = stories
         .iter()
@@ -28,42 +32,41 @@ pub fn set_fingerprint(stories: &[Story]) -> String {
         .map(|s| s.id.as_str())
         .collect();
     if ids.is_empty() {
-        return String::new();
+        // Search-backed slots: fingerprint by canonical repo title.
+        ids = stories.iter().map(|s| s.title.as_str()).collect();
+        if ids.is_empty() {
+            return String::new();
+        }
     }
     ids.sort_unstable();
     ids.join("\n")
 }
 
-pub fn is_official_trending(snap: &Snapshot) -> bool {
-    snap.source() == Source::Gh
-        && snap
-            .stories
-            .first()
-            .is_some_and(|s| s.id.starts_with("gh:trending:"))
+/// Official Trending slot: either legacy HTML (`gh:trending:`) or Search-backed
+/// `ui:gh:off:*` content.
+pub fn is_engagement_slot(slot: &str, snap: &Snapshot) -> bool {
+    slot.contains(":gh:off:")
+        || (snap.source() == Source::Gh
+            && snap
+                .stories
+                .first()
+                .is_some_and(|s| s.id.starts_with("gh:trending:")))
 }
 
-pub fn list_frozen(snap: &Snapshot, now: i64) -> bool {
-    !snap.set_sig.is_empty()
-        && snap.set_sig_since > 0
-        && now.saturating_sub(snap.set_sig_since) >= FREEZE_AFTER_SECS
-}
-
-/// Trendshift-inspired engagement: period star gains, else star velocity, else heat;
-/// forks (or fork velocity) add a smaller term.
+/// Trendshift-inspired engagement: period star gains, else star velocity, else
+/// stars / age since push (or create); forks add a smaller term.
 pub fn engagement(story: &Story, samples: &[MetricSample], now: i64) -> f64 {
-    let official = story.id.starts_with("gh:trending:");
-    let stars_gained = if official && story.extra > 0.0 {
+    let html_trending = story.id.starts_with("gh:trending:");
+    let stars_gained = if html_trending && story.extra > 0.0 {
         story.extra
     } else if signals::has_recent_velocity(samples, now, signals::VELOCITY_WINDOW_SECS) {
         signals::kinetic_velocity(samples, now, signals::VELOCITY_WINDOW_SECS) * 24.0
-    } else if !official {
-        // New-repos Search rows: no period stars; prefer young high-star repos.
+    } else {
+        // Search rows (rising + new): stars relative to age since push/create.
         let age_h = ((now - story.t).max(0) as f64 / 3600.0).max(1.0);
         (story.score / age_h).min(story.score)
-    } else {
-        0.0
     };
-    let forks_term = if official {
+    let forks_term = if html_trending {
         0.0 // HTML parser stores period stars in extra; forks are not kept separately
     } else if signals::has_recent_velocity(samples, now, signals::VELOCITY_WINDOW_SECS) {
         fork_velocity(samples, now) * 24.0 * FORK_WEIGHT
@@ -95,17 +98,16 @@ fn repo_key(story: &Story) -> String {
     story.title.trim().to_ascii_lowercase()
 }
 
-/// Re-rank an official Trending feed by engagement; when frozen, merge New + HN→GitHub.
-pub fn apply_to_official(
+/// Re-rank the Trending slot by engagement and always merge New + HN→GitHub.
+pub fn apply_to_engagement(
     slot: &str,
     hours: i32,
     now: i64,
     opts: &FeedOptions,
     mut slot_feed: SlotFeed,
 ) -> SlotFeed {
-    let frozen = store::with_slot(slot, |snap| list_frozen(snap, now)).unwrap_or(false);
+    let _ = slot; // slot identity already gated by caller
 
-    // Always re-rank the official selection by gained engagement (stars today still move).
     for row in &mut slot_feed.feed.shown {
         let samples = store::get_history(&row.id);
         row.heat = engagement(row, &samples, now);
@@ -113,11 +115,7 @@ pub fn apply_to_official(
     slot_feed
         .feed
         .shown
-        .sort_by(|a, b| b.heat.total_cmp(&a.heat).then(b.extra.total_cmp(&a.extra)));
-
-    if !frozen {
-        return slot_feed;
-    }
+        .sort_by(|a, b| b.heat.total_cmp(&a.heat).then(b.score.total_cmp(&a.score)));
 
     let mut seen: HashSet<String> = slot_feed.feed.shown.iter().map(|s| repo_key(s)).collect();
     let mut extras: Vec<Shown> = Vec::new();
@@ -134,10 +132,6 @@ pub fn apply_to_official(
     }
 
     if extras.is_empty() {
-        slot_feed.notice = Some(
-            "GitHub Trending selection looks stuck; ranked by stars gained today."
-                .into(),
-        );
         return slot_feed;
     }
 
@@ -145,7 +139,7 @@ pub fn apply_to_official(
     slot_feed
         .feed
         .shown
-        .sort_by(|a, b| b.heat.total_cmp(&a.heat).then(b.extra.total_cmp(&a.extra)));
+        .sort_by(|a, b| b.heat.total_cmp(&a.heat).then(b.score.total_cmp(&a.score)));
     let limit = opts.limit.clamp(1, 80);
     if slot_feed.feed.shown.len() > limit {
         slot_feed.feed.shown.truncate(limit);
@@ -153,8 +147,7 @@ pub fn apply_to_official(
     slot_feed.feed.matching = slot_feed.feed.matching.max(slot_feed.feed.shown.len());
     slot_feed.feed.total = slot_feed.feed.total.max(slot_feed.feed.shown.len() as i64);
     slot_feed.notice = Some(
-        "GitHub Trending selection looks stuck; ranked by engagement and filled from New + HN."
-            .into(),
+        "Ranked by engagement · rising Search + New + HN→GitHub".into(),
     );
     slot_feed
 }
@@ -186,7 +179,7 @@ fn supplement_candidates(hours: i32, now: i64, opts: &FeedOptions) -> Vec<Shown>
             }
             let samples = store::get_history(&story.id);
             let score = engagement(&story, &samples, now);
-            if score < 8.0 && story.score < 80.0 {
+            if score < NEW_MIN_ENGAGEMENT && story.score < NEW_MIN_STARS {
                 continue;
             }
             let spark = signals::spark_scores_for_samples(&samples, 8);
@@ -219,11 +212,11 @@ fn supplement_candidates(hours: i32, now: i64, opts: &FeedOptions) -> Vec<Shown>
             let full = format!("{owner}/{repo}");
             let samples = store::get_history(&story.id);
             let score = story.score.max(engagement(&story, &samples, now));
-            if score < 40.0 {
+            if score < HN_MIN_SCORE {
                 continue;
             }
             let gh_story = Story {
-                id: format!("gh:trending:{}", full.replace('/', "_")),
+                id: format!("gh:hn:{}", full.replace('/', "_")),
                 title: full.clone(),
                 url: format!("https://github.com/{full}"),
                 talk: format!("https://github.com/{full}"),
@@ -274,46 +267,8 @@ mod tests {
     use super::*;
     use crate::store;
 
-    fn trending_html(repos: &[(&str, f64)]) -> String {
-        let mut out = String::new();
-        for (path, stars_today) in repos {
-            out.push_str(&format!(
-                r#"<article class="Box-row">
-            <h2 class="h3 lh-condensed"><a href="/{path}">x</a></h2>
-            <p class="col-9">blurb</p>
-            <div>
-              <span itemprop="programmingLanguage">Rust</span>
-              <a href="/{path}/stargazers">1,000</a>
-              <a href="/{path}/forks">10</a>
-              <span class="float-sm-right">{stars_today} stars today</span>
-            </div>
-          </article>"#
-            ));
-        }
-        out
-    }
-
     #[test]
-    fn fingerprint_ignores_order_and_detects_freeze() {
-        store::with_exclusive(|| {
-            let a = trending_html(&[("a/one", 100.0), ("b/two", 50.0)]);
-            let b = trending_html(&[("b/two", 80.0), ("a/one", 120.0)]);
-            store::ingest("ui:gh:off:1", Source::Gh, 0, 1_000, &a, false).unwrap();
-            let sig1 = store::with_slot("ui:gh:off:1", |s| s.set_sig.clone()).unwrap();
-            store::ingest("ui:gh:off:1", Source::Gh, 0, 1_000 + FREEZE_AFTER_SECS + 10, &b, false)
-                .unwrap();
-            let (sig2, since, frozen) = store::with_slot("ui:gh:off:1", |s| {
-                (s.set_sig.clone(), s.set_sig_since, list_frozen(s, 1_000 + FREEZE_AFTER_SECS + 10))
-            })
-            .unwrap();
-            assert_eq!(sig1, sig2);
-            assert_eq!(1_000, since);
-            assert!(frozen);
-        });
-    }
-
-    #[test]
-    fn engagement_prefers_stars_today_on_official() {
+    fn engagement_prefers_stars_today_on_html_trending() {
         let story = Story {
             id: "gh:trending:a_b".into(),
             title: "a/b".into(),
@@ -329,20 +284,30 @@ mod tests {
     }
 
     #[test]
-    fn frozen_feed_merges_new_repos_and_reranks() {
+    fn engagement_slot_merges_new_repos_and_reranks() {
         store::with_exclusive(|| {
-            let official = trending_html(&[("stuck/one", 10.0), ("stuck/two", 5.0)]);
-            let t0 = 1_000_000_i64;
-            let origin0 = crate::window_for(t0, 1).origin;
-            store::ingest("ui:gh:off:1", Source::Gh, origin0, t0, &official, false).unwrap();
-            let now = t0 + FREEZE_AFTER_SECS + 60;
+            let now = 1_700_000_000_i64;
             let origin = crate::window_for(now, 1).origin;
-            store::ingest("ui:gh:off:1", Source::Gh, origin, now, &official, false).unwrap();
+            // Rising Search into the official engagement slot.
+            let rising = format!(
+                r#"{{"total_count":2,"items":[
+              {{"id":1,"full_name":"stuck/one","html_url":"https://github.com/stuck/one",
+               "stargazers_count":100,"forks_count":5,"language":"Rust",
+               "description":"older","created_at":"2020-01-01T00:00:00Z",
+               "pushed_at":"2026-11-28T00:00:00Z"}},
+              {{"id":2,"full_name":"stuck/two","html_url":"https://github.com/stuck/two",
+               "stargazers_count":50,"forks_count":2,"language":"Rust",
+               "description":"older","created_at":"2020-01-01T00:00:00Z",
+               "pushed_at":"2026-11-28T00:00:00Z"}}
+            ]}}"#
+            );
+            store::ingest("ui:gh:off:1", Source::Gh, origin, now, &rising, false).unwrap();
 
             let new_json = r#"{"total_count":1,"items":[
               {"id":99,"full_name":"fresh/breakout","html_url":"https://github.com/fresh/breakout",
                "stargazers_count":500,"forks_count":40,"language":"Rust",
-               "description":"new breakout","created_at":"2026-11-28T00:00:00Z"}
+               "description":"new breakout","created_at":"2026-11-28T00:00:00Z",
+               "pushed_at":"2026-11-28T12:00:00Z"}
             ]}"#;
             store::ingest("ui:gh:1", Source::Gh, now - 3600, now, new_json, false).unwrap();
 
@@ -358,11 +323,10 @@ mod tests {
                 only: 0,
                 seen: HashSet::new(),
                 unread_only: false,
-                gh_engagement: true,
             };
             let base = crate::feed_for_slot("ui:gh:off:1", crate::Mode::Hot, 1, now, &opts).unwrap();
             assert!(
-                base.notice.as_deref().is_some_and(|n| n.contains("stuck")),
+                base.notice.as_deref().is_some_and(|n| n.contains("engagement")),
                 "notice={:?}",
                 base.notice
             );
@@ -371,20 +335,42 @@ mod tests {
                 titles.iter().any(|t| t.contains("fresh/breakout")),
                 "titles={titles:?}"
             );
-            let i1 = titles.iter().position(|t| *t == "stuck/one");
-            let i2 = titles.iter().position(|t| *t == "stuck/two");
+            // Higher engagement (fresh/breakout) should outrank quieter rising rows.
+            let i_fresh = titles.iter().position(|t| t.contains("fresh/breakout"));
+            let i_two = titles.iter().position(|t| *t == "stuck/two");
             assert!(
-                i1.is_some() && i2.is_some() && i1.unwrap() < i2.unwrap(),
+                i_fresh.is_some() && i_two.is_some() && i_fresh.unwrap() < i_two.unwrap(),
                 "titles={titles:?}"
             );
-
-            // Traditional mode: setting off → raw HTML order, no notice / New fill.
-            let traditional = FeedOptions { gh_engagement: false, ..opts };
-            let raw = crate::feed_for_slot("ui:gh:off:1", crate::Mode::Hot, 1, now, &traditional)
-                .unwrap();
-            assert!(raw.notice.is_none(), "notice={:?}", raw.notice);
-            let raw_titles: Vec<_> = raw.feed.shown.iter().map(|s| s.title.as_str()).collect();
-            assert_eq!(raw_titles, vec!["stuck/one", "stuck/two"]);
         });
+    }
+
+    #[test]
+    fn fingerprint_works_for_search_titles() {
+        let stories = vec![
+            Story {
+                id: "gh:1".into(),
+                title: "b/two".into(),
+                url: "https://github.com/b/two".into(),
+                talk: String::new(),
+                score: 1.0,
+                extra: 0.0,
+                meta: String::new(),
+                blurb: String::new(),
+                t: 0,
+            },
+            Story {
+                id: "gh:2".into(),
+                title: "a/one".into(),
+                url: "https://github.com/a/one".into(),
+                talk: String::new(),
+                score: 1.0,
+                extra: 0.0,
+                meta: String::new(),
+                blurb: String::new(),
+                t: 0,
+            },
+        ];
+        assert_eq!(set_fingerprint(&stories), "a/one\nb/two");
     }
 }

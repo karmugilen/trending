@@ -133,8 +133,6 @@ pub struct FeedOptions {
     pub seen: HashSet<String>,
     /// List only rows not in [seen].
     pub unread_only: bool,
-    /// Engagement ranking for official GitHub Trending (vs traditional HTML order).
-    pub gh_engagement: bool,
 }
 
 impl Default for FeedOptions {
@@ -151,7 +149,6 @@ impl Default for FeedOptions {
             only: 0,
             seen: HashSet::new(),
             unread_only: false,
-            gh_engagement: true,
         }
     }
 }
@@ -432,27 +429,38 @@ pub fn feed_for_slot(slot: &str, mode: Mode, hours: i32, now: i64, opts: &FeedOp
                 rows.push(pair);
             }
         }
-        let total = if derived && source == Source::Hn { rows.len() as i64 } else { snap.total };
-        let mut feed = assemble(&rows, &earlier, source, mode, window, total, now, opts);
-        let official = gh_momentum::is_official_trending(snap);
-        let new_repos = source == Source::Gh && !official;
+        let engagement = gh_momentum::is_engagement_slot(slot, snap);
+        // Engagement Trending is Search-backed over day/week/month lookbacks; do not
+        // cut rows by the short UI window the way New Repos does.
+        let (list_rows, list_earlier) = if engagement {
+            (rows.into_iter().chain(earlier).collect::<Vec<_>>(), Vec::new())
+        } else {
+            (rows, earlier)
+        };
+        let total = if derived && source == Source::Hn {
+            list_rows.len() as i64
+        } else {
+            snap.total
+        };
+        let mut feed = assemble(&list_rows, &list_earlier, source, mode, window, total, now, opts);
+        let new_repos = source == Source::Gh && !engagement;
         if new_repos {
             dedupe_repo_names(&mut feed);
         }
         (
-            official,
+            engagement,
             SlotFeed {
                 feed,
                 fetched: snap.fetched,
                 stale: snap.origin > window.origin,
-                derived,
+                derived: derived && !engagement,
                 notice: None,
             },
         )
     })?;
-    let (official, slot_feed) = built;
-    if official && opts.gh_engagement {
-        Some(gh_momentum::apply_to_official(slot, hours, now, opts, slot_feed))
+    let (engagement, slot_feed) = built;
+    if engagement {
+        Some(gh_momentum::apply_to_engagement(slot, hours, now, opts, slot_feed))
     } else {
         Some(slot_feed)
     }
@@ -502,7 +510,8 @@ pub fn hn_url(origin: i64, before: i64) -> String {
     )
 }
 
-/// GitHub repository search. kind 0 is new repos, 1 is security, 2 is interests.
+/// GitHub repository search.
+/// kind 0 = new repos, 1 = security, 2 = interests, 3 = rising (recently pushed).
 pub fn gh_url(kind: i32, origin: i64, keywords: &[String]) -> String {
     let stamp = github_stamp(origin);
     let terms: Vec<String> = keywords
@@ -515,6 +524,8 @@ pub fn gh_url(kind: i32, origin: i64, keywords: &[String]) -> String {
     let (query, per_page) = match kind {
         1 => (format!("CVE OR exploit OR vulnerability OR RCE OR 0day in:name,description created:>{stamp}"), 30),
         2 if !terms.is_empty() => (format!("{} in:name,description,topics created:>{stamp}", terms.join(" OR ")), 30),
+        // Rising: recently pushed repos with enough stars — replaces frozen github.com/trending.
+        3 => (format!("pushed:>{stamp} stars:>10"), 40),
         _ => (format!("created:>{stamp}"), 40),
     };
     format!(
@@ -976,6 +987,11 @@ pub fn parse_gh(body: &str) -> Result<(Vec<Story>, i64), ()> {
             let Some(obj) = item.as_object() else { continue };
             let Some(id) = json_i64(obj.get("id")) else { continue };
             let html = json_text(obj.get("html_url")).unwrap_or_else(|| "https://github.com".to_string());
+            // Prefer pushed_at so rising/engagement scoring uses recent activity age.
+            let t = json_text(obj.get("pushed_at"))
+                .or_else(|| json_text(obj.get("created_at")))
+                .map(|text| parse_github_time(&text))
+                .unwrap_or(0);
             stories.push(Story {
                 id: format!("gh:{id}"),
                 title: json_text(obj.get("full_name")).unwrap_or_else(|| "repo".to_string()),
@@ -985,7 +1001,7 @@ pub fn parse_gh(body: &str) -> Result<(Vec<Story>, i64), ()> {
                 extra: json_f64(obj.get("forks_count")),
                 meta: json_text(obj.get("language")).unwrap_or_default(),
                 blurb: json_text(obj.get("description")).unwrap_or_default(),
-                t: json_text(obj.get("created_at")).map(|text| parse_github_time(&text)).unwrap_or(0),
+                t,
             });
         }
     }

@@ -328,28 +328,12 @@ fun SettingsScreen(
                     SettingSwitchItem(
                         icon = AppIcons.TrendingUp,
                         title = "GitHub Trending",
-                        subtitle = "Official GitHub trending repositories",
+                        subtitle = "Repos gaining stars — rising Search + New + HN, ranked by engagement",
                         checked = settings.showTrending,
                         onCheckedChange = { checked ->
                             onChange { it.withFeedVisible(FeedId.GH_TRENDING, checked) }
                         },
                     )
-                    if (settings.showTrending) {
-                        SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.TrendingUp,
-                            title = "Engagement ranking",
-                            subtitle = if (settings.ghEngagement) {
-                                "On: rank by stars gained; fill from New + HN when GitHub’s list looks stuck"
-                            } else {
-                                "Off: traditional github.com/trending order only"
-                            },
-                            checked = settings.ghEngagement,
-                            onCheckedChange = { checked ->
-                                onChange { it.copy(ghEngagement = checked) }
-                            },
-                        )
-                    }
                     SettingDivider()
                     SettingSwitchItem(
                         icon = AppIcons.Code,

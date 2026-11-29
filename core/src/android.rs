@@ -152,8 +152,6 @@ struct OptsIn {
     only: u32,
     seen: Vec<String>,
     unread_only: bool,
-    /// When true (default), official Trending uses engagement ranking.
-    gh_engagement: bool,
 }
 
 impl Default for OptsIn {
@@ -170,7 +168,6 @@ impl Default for OptsIn {
             only: 0,
             seen: Vec::new(),
             unread_only: false,
-            gh_engagement: true,
         }
     }
 }
@@ -208,7 +205,6 @@ fn feed_options(json: &str) -> FeedOptions {
         only: raw.only,
         seen: raw.seen.into_iter().collect(),
         unread_only: raw.unread_only,
-        gh_engagement: raw.gh_engagement,
     }
 }
 

@@ -38,6 +38,9 @@ class SlotsTest {
     fun officialTrendingHasNo12hWindow() {
         assertEquals(listOf(1, 6, 24), Slots.OFFICIAL_WINDOWS)
         assertFalse(Slots.PREFETCH.any { it.official && it.hours == 12 })
+        assertEquals(24, Slots.engagementLookbackHours(1))
+        assertEquals(24 * 7, Slots.engagementLookbackHours(6))
+        assertEquals(24 * 30, Slots.engagementLookbackHours(24))
         assertEquals("daily", Slots.officialSince(1))
         assertEquals("weekly", Slots.officialSince(6))
         assertEquals("monthly", Slots.officialSince(24))

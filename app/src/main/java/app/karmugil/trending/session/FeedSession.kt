@@ -350,7 +350,6 @@ class FeedSession(
             only = cur.filter.flags,
             seen = cur.seen,
             unreadOnly = cur.filter == Filter.UNREAD,
-            ghEngagement = s.ghEngagement,
         )
         val feed = when (cur.feedId.refresh) {
             FeedRefresh.WORLD -> null
@@ -529,10 +528,19 @@ class FeedSession(
         onScreen: () -> Boolean,
     ) {
         val slot = Slots.key(source, hours, official)
-        val origin = TrendingCore.window(nowSec(), Slots.fetchHours(source, hours)).origin
+        // Today/Week/Month Trending chips map to day/week/month Search lookbacks.
+        // Raw second math — do not use window_for (it only accepts 1/6/12/24h).
+        val origin = if (source == Source.GH && official) {
+            nowSec() - Slots.engagementLookbackHours(hours).toLong() * 3600L
+        } else {
+            TrendingCore.window(nowSec(), Slots.fetchHours(source, hours)).origin
+        }
         if (source == Source.GH) {
+            // Engagement-only Trending: never fetch frozen github.com/trending HTML.
+            // Rising Search (recently pushed) fills the Trending slot; New Repos
+            // companion is always warmed so core can merge breakouts on device.
             val url = if (official) {
-                "https://github.com/trending?since=${Slots.officialSince(hours)}"
+                TrendingCore.ghUrl(GhQuery.RISING, origin)
             } else {
                 TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
             }
@@ -540,23 +548,24 @@ class FeedSession(
             withContext(Dispatchers.Default) {
                 TrendingCore.ingest(slot, Source.GH, origin, nowSec(), page, append = false)
             }
-            // Official Trending may freeze; keep the matching New Repos slot warm so
-            // core can fill breakouts from engagement (Trendshift-style) on device.
-            if (official && settings.value.ghEngagement && onScreen()) {
-                val newSlot = Slots.key(Source.GH, hours, official = false)
-                if (slotNeedsNetwork(Source.GH, hours, FRESH_SEC, official = false)) {
-                    try {
-                        val newUrl = TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
+            if (official) {
+                // Always keep the 24h New Repos slot warm for engagement merge.
+                val newHours = 24
+                val newSlot = Slots.key(Source.GH, newHours, official = false)
+                val newOrigin = TrendingCore.window(nowSec(), newHours).origin
+                try {
+                    if (slotNeedsNetwork(Source.GH, newHours, FRESH_SEC, official = false)) {
+                        val newUrl = TrendingCore.ghUrl(GhQuery.NEW_REPOS, newOrigin)
                         val newPage = client.fetch(newUrl)
                         withContext(Dispatchers.Default) {
-                            TrendingCore.ingest(newSlot, Source.GH, origin, nowSec(), newPage, append = false)
+                            TrendingCore.ingest(newSlot, Source.GH, newOrigin, nowSec(), newPage, append = false)
                         }
                         afterDownload(newSlot)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // Momentum fill is best-effort; official list still renders.
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // New fill is best-effort; rising list still renders.
                 }
             }
             return

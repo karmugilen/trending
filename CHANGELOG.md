@@ -3,12 +3,11 @@
 ## Unreleased
 
 ### Features
-- Android / Rust: when github.com/trending keeps the same repo set for ~20h+ (known upstream
-  freezes), the Trending tab re-ranks by gained engagement (stars today / velocity, forks
-  weighted — Trendshift-style) and fills missing breakouts from New Repos + HN→GitHub links
-  already on device; soft notice banner explains the adjustment. No third-party middleman.
-  Settings → Feed & Reading → **Engagement ranking** switches between this method (default on)
-  and traditional github.com/trending HTML order.
+- Android / Rust: **Engagement-only GitHub Trending** — stops fetching frozen
+  github.com/trending HTML. The Trending tab uses rising Search (`pushed:>` day/week/month),
+  always merges New Repos + HN→GitHub, and ranks by gained engagement (star velocity /
+  stars-per-age, forks weighted — Trendshift-style, on device, no middleman). Soft notice
+  when supplements are woven in. Traditional HTML order and the Settings toggle are removed.
 - Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity
   (points/stars gained ~last hour) when history exists, falling back to lifetime heat;
   WatchWorker and feed refresh upsert samples (≈14-day prune); growth charts keep preferring
@@ -45,9 +44,9 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
-- Core: `gh_momentum` module fingerprints official Trending selection on ingest, detects
-  freezes, and applies engagement ranking + New/HN supplements behind `feed_for_slot`
-  (`cargo test` covers fingerprint, engagement, and frozen merge).
+- Core: `gh_momentum` always applies engagement ranking + New/HN supplements for
+  `ui:gh:off:*` slots; `gh_url` kind 3 is rising Search; HTML trending fetch path retired
+  (`cargo test` covers engagement merge and fingerprint).
 - Android: ViewModel deepened — `TrendingViewModel` is a thin Compose adapter over
   `session/FeedSession` (download, cache, prefetch, tab memory, Source-seam render),
   `session/RadarSession` (briefing load, catch-up, last-looked clocks),
