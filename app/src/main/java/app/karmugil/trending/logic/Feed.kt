@@ -131,6 +131,11 @@ data class Feed(
     val langs: List<Lang> = emptyList(),
     /** Rows each quick filter would list. */
     val counts: Counts = Counts(),
+    /**
+     * Soft notice from the core (e.g. GitHub Trending selection looks stuck and
+     * the list was re-ranked by engagement / filled from New + HN).
+     */
+    val notice: String? = null,
 )
 
 data class Topic(

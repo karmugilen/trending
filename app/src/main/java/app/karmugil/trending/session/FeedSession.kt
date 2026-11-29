@@ -539,6 +539,25 @@ class FeedSession(
             withContext(Dispatchers.Default) {
                 TrendingCore.ingest(slot, Source.GH, origin, nowSec(), page, append = false)
             }
+            // Official Trending may freeze; keep the matching New Repos slot warm so
+            // core can fill breakouts from engagement (Trendshift-style) on device.
+            if (official && onScreen()) {
+                val newSlot = Slots.key(Source.GH, hours, official = false)
+                if (slotNeedsNetwork(Source.GH, hours, FRESH_SEC, official = false)) {
+                    try {
+                        val newUrl = TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
+                        val newPage = client.fetch(newUrl)
+                        withContext(Dispatchers.Default) {
+                            TrendingCore.ingest(newSlot, Source.GH, origin, nowSec(), newPage, append = false)
+                        }
+                        afterDownload(newSlot)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Momentum fill is best-effort; official list still renders.
+                    }
+                }
+            }
             return
         }
         val page0 = client.fetch(TrendingCore.hnUrl(origin))

@@ -155,6 +155,7 @@ pub fn spikes_feed(req: &Request, now: i64, opts: &FeedOptions) -> Option<SlotFe
         fetched: parts.iter().map(|p| p.fetched).max().unwrap_or(0),
         stale: parts.iter().any(|p| p.stale),
         derived: parts.iter().any(|p| p.derived),
+        notice: None,
     })
 }
 

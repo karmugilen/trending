@@ -310,6 +310,7 @@ class TrendingCore private constructor() {
                 counts = json.optJSONObject("counts")?.let {
                     Counts(it.optInt("security"), it.optInt("interest"), it.optInt("rising"), it.optInt("unread"))
                 } ?: Counts(),
+                notice = json.optString("notice").takeIf { it.isNotBlank() },
             )
         }
 

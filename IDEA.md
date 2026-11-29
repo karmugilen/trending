@@ -34,6 +34,7 @@ Keep these. They are the base the new direction builds on.
 |---|---|---|
 | "Rising" is really a lifetime average | `heat = score / age` in `signals.rs` | A story that peaked hours ago still looks hot, and one that just took off looks ordinary. |
 | GitHub only shows repos *created* inside the window | `created:>stamp` in `gh_url` | An old repo gaining 2,000 stars today never appears, and that is most of what "trending" means on GitHub. |
+| Official github.com/trending selection can freeze for days | HTML scrape in `FeedSession` / `parse_gh_trending_html` | Stars-today still update but the same 16 repos stay listed (seen Nov 2025 and again Nov 2026; [community#179946](https://github.com/orgs/community/discussions/179946)). Mitigated on-device by `gh_momentum` (engagement re-rank + New/HN fill when set unchanged ≥20h). |
 | History is thrown away | The worker overwrites its slots (`append = false`) | No "up 3 days running", no week-over-week, no comparison beyond one download. |
 | Security is keyword matching | `SECURITY_TERMS` | It can't tell a critical bug being exploited now from a blog post about CVEs, or whether it affects you. |
 | Sources are separate tabs | `source` is `hn` or `gh` | The most interesting signal, one project moving on both at once, is invisible. |

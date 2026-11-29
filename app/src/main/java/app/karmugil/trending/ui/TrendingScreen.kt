@@ -1221,6 +1221,11 @@ private fun LazyListScope.storyList(list: ListContent, pad: Modifier) {
             )
         }
     }
+    if (feed?.notice != null) {
+        item(key = "notice") {
+            NoticeBanner(feed.notice, modifier = pad.padding(top = 12.dp))
+        }
+    }
     item(key = "listHead") { ListHeader(list, pad.padding(top = 16.dp, bottom = 8.dp)) }
     when {
         feed == null && ui.trouble != null -> item(key = "error") {
@@ -2043,6 +2048,26 @@ private fun TroubleBanner(text: String, onRetry: () -> Unit, modifier: Modifier)
             Spacer(Modifier.width(10.dp))
             Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer)
             TextButton(onClick = onRetry) { Text("Retry", color = colors.onErrorContainer, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+private fun NoticeBanner(text: String, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = colors.secondaryContainer) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                AppIcons.TrendingUp,
+                contentDescription = null,
+                tint = colors.onSecondaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
         }
     }
 }

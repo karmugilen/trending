@@ -4,6 +4,7 @@
 
 mod android;
 pub mod alerts;
+pub mod gh_momentum;
 pub mod signals;
 pub mod spikes;
 pub mod store;
@@ -408,12 +409,14 @@ pub struct SlotFeed {
     /// Built from a wider download. Exact for Hacker News (it has every
     /// story), only a preview for GitHub (its list is a top 40).
     pub derived: bool,
+    /// Soft notice when the feed was adjusted (e.g. GitHub Trending freeze).
+    pub notice: Option<String>,
 }
 
 /// Feed for a stored slot and any window it covers. A 24h Hacker News
 /// download answers 1h, 6h and 12h too, so switching windows needs no network.
 pub fn feed_for_slot(slot: &str, mode: Mode, hours: i32, now: i64, opts: &FeedOptions) -> Option<SlotFeed> {
-    store::with_slot(slot, |snap| {
+    let built = store::with_slot(slot, |snap| {
         let window = window_for(now, hours);
         let source = snap.source();
         let derived = snap.origin < window.origin;
@@ -428,12 +431,28 @@ pub fn feed_for_slot(slot: &str, mode: Mode, hours: i32, now: i64, opts: &FeedOp
         }
         let total = if derived && source == Source::Hn { rows.len() as i64 } else { snap.total };
         let mut feed = assemble(&rows, &earlier, source, mode, window, total, now, opts);
-        let new_repos = source == Source::Gh && !snap.stories.first().is_some_and(|s| s.id.starts_with("gh:trending:"));
+        let official = gh_momentum::is_official_trending(snap);
+        let new_repos = source == Source::Gh && !official;
         if new_repos {
             dedupe_repo_names(&mut feed);
         }
-        SlotFeed { feed, fetched: snap.fetched, stale: snap.origin > window.origin, derived }
-    })
+        (
+            official,
+            SlotFeed {
+                feed,
+                fetched: snap.fetched,
+                stale: snap.origin > window.origin,
+                derived,
+                notice: None,
+            },
+        )
+    })?;
+    let (official, slot_feed) = built;
+    if official {
+        Some(gh_momentum::apply_to_official(slot, hours, now, opts, slot_feed))
+    } else {
+        Some(slot_feed)
+    }
 }
 
 /// New Repos lists forks and mirrors of one project side by side. Keep one row
@@ -997,7 +1016,13 @@ pub fn feed_json(feed: &Feed) -> String {
 }
 
 pub fn feed_json_at(feed: &Feed, fetched: i64, stale: bool) -> String {
-    slot_feed_json(&SlotFeed { feed: feed.clone(), fetched, stale, derived: false })
+    slot_feed_json(&SlotFeed {
+        feed: feed.clone(),
+        fetched,
+        stale,
+        derived: false,
+        notice: None,
+    })
 }
 
 pub fn slot_feed_json(slot: &SlotFeed) -> String {
@@ -1018,6 +1043,7 @@ pub fn slot_feed_json(slot: &SlotFeed) -> String {
         "fetched": fetched,
         "stale": stale,
         "derived": derived,
+        "notice": slot.notice,
     }).to_string()
 }
 

@@ -4,6 +4,7 @@
 //! can keep them on disk and start instantly, even offline.
 
 use std::collections::HashMap;
+#[cfg(test)]
 use std::cell::Cell;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
@@ -25,6 +26,12 @@ pub struct Snapshot {
     pub fetched: i64,
     pub total: i64,
     pub stories: Vec<Story>,
+    /// Fingerprint of official GitHub Trending selection (sorted ids). Empty when N/A.
+    #[serde(default)]
+    pub set_sig: String,
+    /// First fetch time this [set_sig] was observed. Used to detect a frozen list.
+    #[serde(default)]
+    pub set_sig_since: i64,
     /// Text work for each row, done on first use and kept until the rows change.
     #[serde(skip)]
     pub pre: OnceLock<Vec<Pre>>,
@@ -116,6 +123,7 @@ pub fn ingest(slot: &str, source: Source, origin: i64, now: i64, body: &str, app
     let count = stories.len();
     let oldest = stories.iter().map(|s| s.t).filter(|t| *t > 0).min().unwrap_or(0);
     record_history(&stories, now);
+    let new_sig = crate::gh_momentum::set_fingerprint(&stories);
     let mut map = store();
     let joined = match map.get_mut(slot) {
         Some(existing) if append && existing.origin == origin && existing.source == source as i32 => {
@@ -124,16 +132,45 @@ pub fn ingest(slot: &str, source: Source, origin: i64, now: i64, body: &str, app
             existing.stories = merged;
             existing.pre = OnceLock::new();
             existing.fetched = now;
+            if !new_sig.is_empty() {
+                if existing.set_sig == new_sig && existing.set_sig_since > 0 {
+                    // keep set_sig_since
+                } else {
+                    existing.set_sig = new_sig;
+                    existing.set_sig_since = now;
+                }
+            }
             existing.stories.len()
         }
         _ => {
             let mut stories = stories;
             stories.truncate(MAX_STORIES);
             let stored = stories.len();
+            let (set_sig, set_sig_since) = if new_sig.is_empty() {
+                (String::new(), 0)
+            } else if let Some(old) = map.get(slot) {
+                if old.set_sig == new_sig && old.set_sig_since > 0 {
+                    (new_sig, old.set_sig_since)
+                } else {
+                    (new_sig, now)
+                }
+            } else {
+                (new_sig, now)
+            };
             evict(&mut map, slot);
             map.insert(
                 slot.to_string(),
-                Snapshot { v: VERSION, source: source as i32, origin, fetched: now, total, stories, pre: OnceLock::new() },
+                Snapshot {
+                    v: VERSION,
+                    source: source as i32,
+                    origin,
+                    fetched: now,
+                    total,
+                    stories,
+                    set_sig,
+                    set_sig_since,
+                    pre: OnceLock::new(),
+                },
             );
             stored
         }

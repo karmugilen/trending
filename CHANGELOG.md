@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Features
+- Android / Rust: when github.com/trending keeps the same repo set for ~20h+ (known upstream
+  freezes), the Trending tab re-ranks by gained engagement (stars today / velocity, forks
+  weighted — Trendshift-style) and fills missing breakouts from New Repos + HN→GitHub links
+  already on device; soft notice banner explains the adjustment. No third-party middleman.
 - Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity
   (points/stars gained ~last hour) when history exists, falling back to lifetime heat;
   WatchWorker and feed refresh upsert samples (≈14-day prune); growth charts keep preferring
@@ -39,6 +43,9 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
+- Core: `gh_momentum` module fingerprints official Trending selection on ingest, detects
+  freezes, and applies engagement ranking + New/HN supplements behind `feed_for_slot`
+  (`cargo test` covers fingerprint, engagement, and frozen merge).
 - Android: ViewModel deepened — `TrendingViewModel` is a thin Compose adapter over
   `session/FeedSession` (download, cache, prefetch, tab memory, Source-seam render),
   `session/RadarSession` (briefing load, catch-up, last-looked clocks),
