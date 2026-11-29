@@ -81,7 +81,8 @@ object Slots {
         "ui:hn", "ui:gh:1", "ui:gh:6", "ui:gh:12", "ui:gh:24",
         "ui:gh:off:1", "ui:gh:off:6", "ui:gh:off:12", "ui:gh:off:24",
         WORLD,
-        "ui:trendshift",
+        "ui:trendshift", // legacy single-slot cache
+        "ui:trendshift:1", "ui:trendshift:6", "ui:trendshift:24",
     )
 
     /** Background fill order: HN, then every New Repos window, then every official window. */

@@ -703,7 +703,33 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
                 }
             }
 
-            if (ui.world || ui.feedId.isTrendshift) return@Column
+            if (ui.world) return@Column
+
+            // Shift: only Daily / Weekly / Monthly (Trendshift period pages).
+            if (ui.feedId.isTrendshift) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for ((h, label) in listOf(1 to "Today", 6 to "This Week", 24 to "This Month")) {
+                        val sel = ui.hours == h
+                        FilterChip(
+                            selected = sel,
+                            onClick = {
+                                header.buzz()
+                                header.actions.onHours(h)
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primaryContainer,
+                                selectedLabelColor = colors.onPrimaryContainer,
+                            ),
+                        )
+                    }
+                }
+                return@Column
+            }
 
             // Row 2: Minimalist horizontal strip for Time, Mode, and Filters
             val periods = when {
@@ -2314,7 +2340,13 @@ private fun modeName(mode: Mode) = when (mode) {
 
 private fun listTitle(ui: TrendingUi): String {
     if (ui.world) return "Around the world"
-    if (ui.feedId.isTrendshift) return "Trendshift engagements"
+    if (ui.feedId.isTrendshift) {
+        return when (ui.hours) {
+            24 -> "Trendshift · Monthly"
+            6 -> "Trendshift · Weekly"
+            else -> "Trendshift · Daily"
+        }
+    }
     if (ui.spikes) return "Recent high spikes"
     if (!ui.spikes && ui.source == Source.GH && ui.ghOfficial) {
         return "Engagement Trending"
@@ -2329,7 +2361,12 @@ private fun listTitle(ui: TrendingUi): String {
 
 private fun listNote(ui: TrendingUi): String {
     if (ui.feedId.isTrendshift) {
-        return "Monthly gained stars from trendshift.io · opens on GitHub"
+        val window = when (ui.hours) {
+            24 -> "this month"
+            6 -> "this week"
+            else -> "today"
+        }
+        return "Gained stars $window from trendshift.io · opens on GitHub"
     }
     if (ui.spikes) {
         val age = "created ≤${ui.spikesCreatedWithin}h"

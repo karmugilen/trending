@@ -138,7 +138,12 @@ data class Settings(
     /** Persist which top tab is active without five parallel boolean branches. */
     fun withFeedId(id: FeedId, hours: Int = this.hours, mode: Mode = this.mode): Settings = when (id) {
         FeedId.WORLD -> copy(world = true, spikes = false, trendshift = false)
-        FeedId.TRENDSHIFT -> copy(trendshift = true, spikes = false, world = false)
+        FeedId.TRENDSHIFT -> copy(
+            trendshift = true,
+            spikes = false,
+            world = false,
+            hours = hours,
+        )
         FeedId.SPIKES -> copy(hours = hours, mode = Mode.RISING, spikes = true, world = false, trendshift = false)
         FeedId.HN -> copy(
             source = Source.HN,

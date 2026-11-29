@@ -3,9 +3,9 @@
 ## Unreleased
 
 ### Features
-- Android: **Shift** top tab fetches [trendshift.io/monthly](https://trendshift.io/monthly)
-  (repository engagements), parses the embedded monthly list on device, and shows repos
-  in the normal story list (opens on GitHub). Default on; toggle in Settings / onboarding.
+- Android: **Shift** top tab fetches Trendshift engagements (Daily `/`, Weekly `/weekly`,
+  Monthly `/monthly`) with Today / This week / This month chips; parses the embedded list
+  on device and shows repos in the normal story list (opens on GitHub). Default on.
 - Android / Rust: **Engagement-only GitHub Trending** — stops fetching frozen
   github.com/trending HTML. The Trending tab uses rising Search (`pushed:>` day/week/month),
   always merges New Repos + HN→GitHub, and ranks by gained engagement (star velocity /

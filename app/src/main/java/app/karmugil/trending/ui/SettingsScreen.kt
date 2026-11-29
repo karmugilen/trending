@@ -338,7 +338,7 @@ fun SettingsScreen(
                     SettingSwitchItem(
                         icon = AppIcons.TrendingUp,
                         title = "Trendshift",
-                        subtitle = "Monthly repository engagements from trendshift.io",
+                        subtitle = "Daily / weekly / monthly engagements from trendshift.io",
                         checked = settings.showTrendshift,
                         onCheckedChange = { checked ->
                             onChange { it.withFeedVisible(FeedId.TRENDSHIFT, checked) }

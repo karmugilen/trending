@@ -12,6 +12,7 @@ import app.karmugil.trending.data.HttpStatusException
 import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.TrendshiftFeedClient
+import app.karmugil.trending.data.TrendshiftPeriod
 import app.karmugil.trending.data.WorldFeedClient
 import app.karmugil.trending.logic.BucketWindow
 import app.karmugil.trending.logic.Feed
@@ -101,10 +102,13 @@ class FeedSession(
             }
             render(loading = needsNetwork(FRESH_SEC))
             withContext(Dispatchers.IO) {
-                Slots.ALL_UI.filter { it != Slots.WORLD && it != TrendshiftFeedClient.cacheSlot() }
+                val tsSlots = TrendshiftFeedClient.allCacheSlots().toSet()
+                Slots.ALL_UI.filter { it != Slots.WORLD && it !in tsSlots }
                     .forEach { cache.restore(it) }
                 if (ui.value.feedId.refresh != FeedRefresh.WORLD) restoreWorldCache()
-                if (ui.value.feedId.refresh != FeedRefresh.TRENDSHIFT) restoreTrendshiftCache()
+                if (ui.value.feedId.refresh != FeedRefresh.TRENDSHIFT) {
+                    restoreTrendshiftCache(ui.value.hours)
+                }
             }
             render()
             if (needsNetwork(FRESH_SEC)) refresh() else prefetch()
@@ -117,10 +121,11 @@ class FeedSession(
         ui.value = ui.value.copy(worldFeed = feed)
     }
 
-    fun restoreTrendshiftCache() {
-        val raw = cache.loadRaw(TrendshiftFeedClient.cacheSlot()) ?: return
-        val feed = TrendshiftFeedClient.parseCached(raw) ?: return
-        ui.value = ui.value.copy(feed = feed)
+    fun restoreTrendshiftCache(hours: Int = ui.value.hours) {
+        val periodHours = TrendshiftPeriod.normalizeHours(hours)
+        val raw = cache.loadRaw(TrendshiftFeedClient.cacheSlot(periodHours)) ?: return
+        val feed = TrendshiftFeedClient.parseCached(raw, periodHours) ?: return
+        ui.value = ui.value.copy(feed = feed, hours = periodHours)
     }
 
     fun onStart() {
@@ -174,7 +179,7 @@ class FeedSession(
         val spikes = feedId.isSpikes
         val world = feedId.isWorld
         val trendshift = feedId.isTrendshift
-        val plainExtras = world || trendshift
+        val worldOnly = world
         val official = feedId.slotOfficial
         val spikesCreatedWithin = if (spikes) {
             Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
@@ -182,21 +187,22 @@ class FeedSession(
             cur.spikesCreatedWithin
         }
         val hours = when {
-            plainExtras -> cur.hours
+            worldOnly -> cur.hours
+            trendshift -> TrendshiftPeriod.normalizeHours(saved?.hours ?: TrendshiftPeriod.DAILY.hours)
             spikes -> spikesCreatedWithin
             else -> TabMemoryStore.normalizeTabHours(official, saved?.hours ?: cur.hours)
         }
         val mode = when {
-            plainExtras -> cur.mode
+            worldOnly || trendshift -> cur.mode
             spikes -> Mode.RISING
             else -> saved?.mode ?: cur.mode
         }
         val filter = when {
-            plainExtras -> Filter.ALL
+            worldOnly || trendshift -> Filter.ALL
             spikes -> saved?.filter ?: Filter.ALL
             else -> TabMemoryStore.normalizeTabFilter(official, saved?.filter ?: cur.filter)
         }
-        val topic = if (plainExtras) "" else saved?.topic.orEmpty()
+        val topic = if (worldOnly || trendshift) "" else saved?.topic.orEmpty()
         val lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else ""
         val spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES
         val spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL
@@ -215,9 +221,10 @@ class FeedSession(
             trouble = null,
             olderLoading = false,
             limit = PAGE,
-            query = if (plainExtras) "" else cur.query,
+            query = if (worldOnly || trendshift) "" else cur.query,
+            feed = if (trendshift) null else cur.feed,
         )
-        if (trendshift) restoreTrendshiftCache()
+        if (trendshift) restoreTrendshiftCache(hours)
         switched()
     }
 
@@ -277,11 +284,22 @@ class FeedSession(
 
     fun selectHours(hours: Int) {
         if (hours != 1 && hours != 6 && hours != 12 && hours != 24) return
-        val next = normalizeHours(hours)
+        val next = if (ui.value.feedId.isTrendshift) {
+            TrendshiftPeriod.normalizeHours(hours)
+        } else {
+            normalizeHours(hours)
+        }
         if (next == ui.value.hours) return
         settings.update { it.copy(hours = next) }
         if (ui.value.spikes) lastSpikesWordOrder = emptyList()
-        ui.value = ui.value.copy(hours = next, trouble = null, olderLoading = false, limit = PAGE)
+        ui.value = ui.value.copy(
+            hours = next,
+            trouble = null,
+            olderLoading = false,
+            limit = PAGE,
+            feed = if (ui.value.feedId.isTrendshift) null else ui.value.feed,
+        )
+        if (ui.value.feedId.isTrendshift) restoreTrendshiftCache(next)
         rememberCurrentTab()
         switched()
     }
@@ -442,13 +460,15 @@ class FeedSession(
     }
 
     private fun refreshTrendshift(force: Boolean) {
-        val slot = TrendshiftFeedClient.cacheSlot()
+        val hours = TrendshiftPeriod.normalizeHours(ui.value.hours)
+        val slot = TrendshiftFeedClient.cacheSlot(hours)
         if (!force && loadJob?.isActive == true && loadingSlot == slot) return
         val cached = ui.value.feed
+        val period = TrendshiftPeriod.fromHours(hours)
         if (!force &&
             ui.value.feedId.isTrendshift &&
             cached != null &&
-            cached.notice?.contains("trendshift", ignoreCase = true) == true &&
+            cached.notice?.contains(period.label, ignoreCase = true) == true &&
             nowSec() - cached.fetched <= FRESH_SEC
         ) {
             render(loading = false, trouble = null, older = false)
@@ -461,14 +481,14 @@ class FeedSession(
             render(loading = true, trouble = null, older = false)
             try {
                 val now = nowSec()
-                val raw = withContext(Dispatchers.IO) { TrendshiftFeedClient.fetchRaw(client) }
+                val raw = withContext(Dispatchers.IO) { TrendshiftFeedClient.fetchRaw(client, hours) }
                 if (gen != generation) return@launch
-                val feed = TrendshiftFeedClient.parse(raw, now)
+                val feed = TrendshiftFeedClient.parse(raw, now, hours)
                 withContext(Dispatchers.IO) {
-                    cache.saveRaw(slot, TrendshiftFeedClient.wrapForCache(raw, now))
+                    cache.saveRaw(slot, TrendshiftFeedClient.wrapForCache(raw, now, hours))
                 }
                 if (gen != generation) return@launch
-                ui.value = ui.value.copy(feed = feed)
+                ui.value = ui.value.copy(feed = feed, hours = hours)
                 render(loading = false, trouble = null, older = false)
             } catch (e: CancellationException) {
                 throw e
@@ -802,10 +822,16 @@ class FeedSession(
             val spikes = feedId.isSpikes
             val world = feedId.isWorld
             val trendshift = feedId.isTrendshift
-            val hours = if (spikes) Slots.spikesCreatedWithin(s.hours) else s.hours
+            val saved = tabMemory[feedId.tabKey]
+            val hours = when {
+                spikes -> Slots.spikesCreatedWithin(s.hours)
+                trendshift -> TrendshiftPeriod.normalizeHours(
+                    saved?.hours ?: if (s.trendshift) s.hours else TrendshiftPeriod.DAILY.hours,
+                )
+                else -> s.hours
+            }
             val mode = if (spikes) Mode.RISING else s.mode
             val official = feedId.slotOfficial
-            val saved = tabMemory[feedId.tabKey]
             return TrendingUi(
                 feedId = feedId,
                 mode = mode,

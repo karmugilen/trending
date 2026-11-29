@@ -37,7 +37,7 @@
     <string name="onboard_feed_trending">GitHub Trending</string>
     <string name="onboard_feed_trending_sub">Repos gaining stars (engagement)</string>
     <string name="onboard_feed_trendshift">Trendshift</string>
-    <string name="onboard_feed_trendshift_sub">Monthly engagements from trendshift.io</string>
+    <string name="onboard_feed_trendshift_sub">Daily, weekly &amp; monthly from trendshift.io</string>
     <string name="onboard_feed_new">New repos</string>
     <string name="onboard_feed_new_sub">Freshly created GitHub projects</string>
     <string name="onboard_feed_spikes">Spikes</string>
