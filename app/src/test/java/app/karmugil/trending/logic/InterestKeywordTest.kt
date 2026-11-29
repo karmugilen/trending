@@ -38,13 +38,9 @@ class InterestKeywordTest {
     }
 
     @Test
-    fun addAndRemoveAreCaseInsensitive() {
-        val added = addInterest(listOf("Rust"), "rust")
-        assertEquals(listOf("Rust"), added)
-        val grown = addInterest(listOf("Rust"), "linux")
-        assertEquals(listOf("Rust", "linux"), grown)
-        assertTrue(interestsContain(grown, "LINUX"))
-        assertEquals(listOf("linux"), removeInterest(grown, "rust"))
+    fun emptyTitleYieldsNoKeyword() {
         assertNull(interestKeywordFor(story(title = "The a an")))
+        assertTrue(interestsContain(listOf("Rust", "linux"), "LINUX"))
+        assertFalse(interestsContain(listOf("Rust"), "linux"))
     }
 }

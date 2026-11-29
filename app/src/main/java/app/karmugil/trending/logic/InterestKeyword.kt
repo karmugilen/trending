@@ -69,17 +69,4 @@ fun interestsContain(interests: List<String>, word: String): Boolean {
     return interests.any { it.trim().equals(key, ignoreCase = true) }
 }
 
-/** Add [word] to interests (trimmed, de-duped, capped). */
-fun addInterest(interests: List<String>, word: String, max: Int = 12): List<String> {
-    val trimmed = word.trim()
-    if (trimmed.isEmpty()) return interests
-    if (interestsContain(interests, trimmed)) return interests
-    return (interests + trimmed).take(max)
-}
-
-/** Remove [word] from interests (case-insensitive). */
-fun removeInterest(interests: List<String>, word: String): List<String> {
-    val key = word.trim()
-    if (key.isEmpty()) return interests
-    return interests.filterNot { it.equals(key, ignoreCase = true) }
-}
+// add / remove live in session.InterestEdits (depth for “more / less like this”).

@@ -4,56 +4,43 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import app.karmugil.trending.core.FeedOptions
-import app.karmugil.trending.core.GhQuery
-import app.karmugil.trending.core.SpikesInput
-import app.karmugil.trending.core.SpikesRequest
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.FeedCache
 import app.karmugil.trending.data.FeedClient
-import app.karmugil.trending.data.HttpStatusException
 import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.SettingsStore
-import app.karmugil.trending.data.WorldFeed
-import app.karmugil.trending.data.WorldFeedClient
 import app.karmugil.trending.logic.BucketWindow
 import app.karmugil.trending.logic.Feed
-import app.karmugil.trending.logic.FeedCatalog
 import app.karmugil.trending.logic.FeedId
-import app.karmugil.trending.logic.FeedRefresh
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
-import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
-import app.karmugil.trending.logic.Topic
-import app.karmugil.trending.logic.addInterest
-import app.karmugil.trending.logic.briefingItemCount
-import app.karmugil.trending.logic.briefingSinceSec
-import app.karmugil.trending.logic.normalizeHours
-import app.karmugil.trending.logic.removeInterest
-import app.karmugil.trending.logic.shouldOpenRadarOnLaunch
 import app.karmugil.trending.notify.AlertCenter
+import app.karmugil.trending.session.BriefingGateway
+import app.karmugil.trending.session.DefaultInterestEdits
+import app.karmugil.trending.session.DefaultSeenMarks
+import app.karmugil.trending.session.FeedSession
+import app.karmugil.trending.session.InterestEdits
+import app.karmugil.trending.session.RadarClockStore
+import app.karmugil.trending.session.RadarClocks
+import app.karmugil.trending.session.RadarSession
+import app.karmugil.trending.session.SeenMarks
+import app.karmugil.trending.session.TabMemoryStore
+import app.karmugil.trending.widget.BreakoutWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 data class TrendingUi(
-    /** Primary on-screen feed identity at the Source seam ([FeedCatalog]). */
+    /** Primary on-screen feed identity at the Source seam ([app.karmugil.trending.logic.FeedCatalog]). */
     val feedId: FeedId,
     val mode: Mode,
     val hours: Int,
@@ -82,7 +69,7 @@ data class TrendingUi(
     /** Spikes only: All / HN / Trending / New. */
     val spikesSource: SpikesSource = SpikesSource.ALL,
     /** Cached World feed when [feedId] is World; independent of Rust slots. */
-    val worldFeed: WorldFeed? = null,
+    val worldFeed: app.karmugil.trending.data.WorldFeed? = null,
 ) {
     /** Derived from [feedId] for Screen locality (avoid parallel boolean overlays). */
     val world: Boolean get() = feedId.isWorld
@@ -95,58 +82,93 @@ data class TrendingUi(
 }
 
 /**
- * Switching sources and windows never waits on the network:
- * - Hacker News is one 24h download. Every shorter window is cut from it in Rust.
- * - GitHub's list is a top 40 per window, so each window has its own download.
- *   They are fetched in the background, and until one lands, a wider window
- *   stands in as a preview.
- * - Every slot is also on disk, so even a cold start switches instantly.
+ * Thin Compose adapter over deep session modules:
+ * [FeedSession], [RadarSession], [InterestEdits], [SeenMarks].
+ *
+ * Switching sources and windows never waits on the network — see [FeedSession].
  */
 class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = SettingsStore.get(app)
     private val client = FeedClient.shared
     private val cache = FeedCache(app)
     private val alerts = AlertCenter.get(app)
-    private var generation = 0
-    private var loadJob: Job? = null
-    private var loadingSlot: String? = null
-    private var tickJob: Job? = null
-    private var prefetchJob: Job? = null
-    private val threads = HashMap<String, Pair<Long, List<Story>>>()
 
-    /**
-     * Per-tab time window, list and filters so switching Hacker News / Trending / New Repos / Spikes
-     * restores them. Saved in settings, so they also survive an app restart.
-     */
-    private val tabMemory: HashMap<String, TabMemory> = readTabs(settings.value.tabs)
+    private val seenMarks: SeenMarks = DefaultSeenMarks
+    private val interestEdits: InterestEdits = DefaultInterestEdits
 
-    private val _ui = MutableStateFlow(initial())
+    private val tabMemory = TabMemoryStore.read(settings.value.tabs)
+    private val _ui = MutableStateFlow(FeedSession.coldStartUi(settings.value, tabMemory))
     val ui: StateFlow<TrendingUi> = _ui.asStateFlow()
 
     private val _briefing = MutableStateFlow<app.karmugil.trending.logic.Briefing?>(null)
     val briefing: StateFlow<app.karmugil.trending.logic.Briefing?> = _briefing.asStateFlow()
 
-    /** Last Spikes Words order (lowercase), used to show rank up/down between refreshes. */
-    private var lastSpikesWordOrder: List<String> = emptyList()
+    private val radarClocks = object : RadarClockStore {
+        override fun read(): RadarClocks {
+            val s = settings.value
+            return RadarClocks(
+                onboarded = s.onboarded,
+                lastFeedVisitSec = s.lastFeedVisitSec,
+                lastBriefingSeenSec = s.lastBriefingSeenSec,
+                stackDependencies = s.stackDependencies,
+                interests = s.interests,
+                sensitivity = s.sensitivity,
+                ghOfficial = s.ghOfficial,
+            )
+        }
+
+        override fun writeFeedVisit(nowSec: Long) {
+            settings.update { it.copy(lastFeedVisitSec = nowSec) }
+        }
+
+        override fun writeCaughtUp(nowSec: Long) {
+            settings.update { it.copy(lastBriefingSeenSec = nowSec, lastFeedVisitSec = nowSec) }
+        }
+    }
+
+    private val briefingGateway = BriefingGateway { sinceSec, nowSec, hnSlot, ghSlot, stack, interests, sensitivity ->
+        TrendingCore.briefing(
+            sinceSec = sinceSec,
+            nowSec = nowSec,
+            hnSlot = hnSlot,
+            ghSlot = ghSlot,
+            stackDependencies = stack,
+            interests = interests,
+            sensitivity = sensitivity,
+        )
+    }
+
+    private val radar = RadarSession(
+        gateway = briefingGateway,
+        clocks = radarClocks,
+    )
+
+    private val feed = FeedSession(
+        settings = settings,
+        client = client,
+        cache = cache,
+        alerts = alerts,
+        scope = viewModelScope,
+        ui = _ui,
+        tabMemory = tabMemory,
+        onAfterSlotDownload = { _ ->
+            try {
+                BreakoutWidgetProvider.refreshAll(getApplication())
+            } catch (_: Exception) {
+                // Home-screen widget update is best-effort.
+            }
+        },
+        onRequestBriefing = { loadBriefing() },
+    )
+
+    init {
+        feed.bootstrap()
+    }
 
     fun loadBriefing(overrideSinceSec: Long? = null) {
-        val s = settings.value
-        val nowSec = System.currentTimeMillis() / 1000L
-        val hnSlot = Slots.key(Source.HN, 24)
-        val ghSlot = Slots.key(Source.GH, 24, s.ghOfficial)
-        val since = overrideSinceSec ?: s.lastBriefingSeenSec
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val result = TrendingCore.briefing(
-                    sinceSec = since,
-                    nowSec = nowSec,
-                    hnSlot = hnSlot,
-                    ghSlot = ghSlot,
-                    stackDependencies = s.stackDependencies,
-                    interests = s.interests,
-                    sensitivity = s.sensitivity,
-                )
-                _briefing.value = result
+                _briefing.value = radar.load(overrideSinceSec)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -156,17 +178,13 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun markBriefingCaughtUp() {
-        val nowSec = System.currentTimeMillis() / 1000L
-        settings.update { it.copy(lastBriefingSeenSec = nowSec, lastFeedVisitSec = nowSec) }
-        val briefingIds = _briefing.value?.let { b ->
-            (b.affectsYou + b.brokeOut + b.crossSource + b.forYou).map { it.id }
-        } ?: emptyList()
-        if (briefingIds.isNotEmpty()) {
-            val current = _ui.value.seen
-            val next = (briefingIds + current).distinct().take(300)
-            setSeen(next)
+        val plan = radar.planCaughtUp(_briefing.value)
+        radar.applyCaughtUp(plan)
+        if (plan.briefingIds.isNotEmpty()) {
+            val next = seenMarks.mergeBriefingIds(_ui.value.seen, plan.briefingIds)
+            feed.applySeen(next)
         }
-        loadBriefing(overrideSinceSec = nowSec)
+        loadBriefing(overrideSinceSec = plan.nowSec)
     }
 
     /**
@@ -174,30 +192,10 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
      * Call once per Activity instance after onboarding.
      */
     suspend fun offerRadarOnLaunch(): Boolean {
-        val s = settings.value
-        if (!s.onboarded) return false
-        val nowSec = System.currentTimeMillis() / 1000L
-        val since = briefingSinceSec(s.lastFeedVisitSec, s.lastBriefingSeenSec)
-        val hnSlot = Slots.key(Source.HN, 24)
-        val ghSlot = Slots.key(Source.GH, 24, s.ghOfficial)
         return try {
-            val result = withContext(Dispatchers.IO) {
-                TrendingCore.briefing(
-                    sinceSec = since,
-                    nowSec = nowSec,
-                    hnSlot = hnSlot,
-                    ghSlot = ghSlot,
-                    stackDependencies = s.stackDependencies,
-                    interests = s.interests,
-                    sensitivity = s.sensitivity,
-                )
-            }
-            _briefing.value = result
-            shouldOpenRadarOnLaunch(
-                onboarded = s.onboarded,
-                lastFeedVisitSec = s.lastFeedVisitSec,
-                itemCount = briefingItemCount(result),
-            )
+            val (result, open) = withContext(Dispatchers.IO) { radar.offerOnLaunch() }
+            if (result != null) _briefing.value = result
+            open
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -207,808 +205,63 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Persist "last looked" when the user leaves the feed / app. */
-    fun recordFeedVisit() {
-        if (!settings.value.onboarded) return
-        val nowSec = System.currentTimeMillis() / 1000L
-        settings.update { it.copy(lastFeedVisitSec = nowSec) }
-    }
+    fun recordFeedVisit() = radar.recordFeedVisit()
 
     fun addInterestKeyword(word: String) {
-        settings.update {
-            it.copy(interests = addInterest(it.interests, word))
-        }
+        settings.update { it.copy(interests = interestEdits.add(it.interests, word)) }
     }
 
     fun removeInterestKeyword(word: String) {
-        settings.update {
-            it.copy(interests = removeInterest(it.interests, word))
-        }
+        settings.update { it.copy(interests = interestEdits.remove(it.interests, word)) }
     }
 
-    init {
-        viewModelScope.launch {
-            // Spam hiding, interests and sensitivity change the rows, not the data.
-            settings.flow.map { Triple(it.hideSpam, it.interests, it.sensitivity) }
-                .distinctUntilChanged().drop(1).collect { render() }
-        }
-        viewModelScope.launch {
-            // If the user hides the current top tab in Settings, jump to the first enabled one.
-            settings.flow
-                .map { s -> s.feedVisibility().flagList() }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { ensureVisibleTab() }
-        }
-        viewModelScope.launch {
-            // Current view first, so it draws as soon as possible.
-            withContext(Dispatchers.IO) {
-                cache.prune(Slots.ALL_UI)
-                cache.restoreHistory()
-                if (_ui.value.feedId.refresh == FeedRefresh.WORLD) {
-                    restoreWorldCache()
-                } else {
-                    val cur = _ui.value
-                    cache.restore(Slots.key(cur.source, cur.hours, cur.ghOfficial))
-                }
-            }
-            render(loading = needsNetwork(FRESH_SEC))
-            withContext(Dispatchers.IO) {
-                Slots.ALL_UI.filter { it != Slots.WORLD }.forEach { cache.restore(it) }
-                if (_ui.value.feedId.refresh != FeedRefresh.WORLD) restoreWorldCache()
-            }
-            render()
-            if (needsNetwork(FRESH_SEC)) refresh() else prefetch()
-        }
-    }
+    fun onStart() = feed.onStart()
 
-    private fun restoreWorldCache() {
-        val raw = cache.loadRaw(Slots.WORLD) ?: return
-        val feed = WorldFeedClient.parseCached(raw) ?: return
-        _ui.value = _ui.value.copy(worldFeed = feed)
-    }
-
-    /** Called while the screen is visible. Keeps ages fresh and the feed current. */
-    fun onStart() {
-        if (tickJob?.isActive == true) return
-        tickJob = viewModelScope.launch {
-            while (isActive) {
-                delay(TICK_MS)
-                tick()
-            }
-        }
-        // Coming back to the app after a while refreshes old data.
-        if (needsNetwork(AUTO_REFRESH_SEC)) refresh()
-    }
-
-    /** Called when the screen is hidden. No polling in the background; the worker does that. */
     fun onStop() {
-        tickJob?.cancel()
-        tickJob = null
-        prefetchJob?.cancel()
+        feed.onStop()
         recordFeedVisit()
     }
 
-    fun selectSource(source: Source) {
-        val id = when (source) {
-            Source.HN -> FeedId.HN
-            Source.GH -> if (_ui.value.ghOfficial) FeedId.GH_TRENDING else FeedId.GH_NEW
-        }
-        selectFeed(id)
-    }
+    fun selectSource(source: Source) = feed.selectSource(source)
+    fun selectSpikes() = feed.selectSpikes()
+    fun selectWorld() = feed.selectWorld()
+    fun ensureVisibleTab(s: Settings = settings.value) = feed.ensureVisibleTab(s)
+    fun selectFeed(feedId: FeedId) = feed.selectFeed(feedId)
+    fun selectFeedTab(source: Source, ghOfficial: Boolean) = feed.selectFeedTab(source, ghOfficial)
+    fun selectSpikesView(view: SpikesView) = feed.selectSpikesView(view)
+    fun selectSpikesCreatedWithin(hours: Int) = feed.selectSpikesCreatedWithin(hours)
+    fun selectSpikesSource(source: SpikesSource) = feed.selectSpikesSource(source)
+    fun pickSpikesWord(word: String) = feed.pickSpikesWord(word)
+    fun selectMode(mode: Mode) = feed.selectMode(mode)
+    fun selectHours(hours: Int) = feed.selectHours(hours)
+    fun selectGhOfficial(official: Boolean) = feed.selectGhOfficial(official)
+    fun setQuery(query: String) = feed.setQuery(query)
+    fun selectFilter(filter: Filter) = feed.selectFilter(filter)
+    fun toggleTopic(word: String) = feed.toggleTopic(word)
+    fun toggleLang(name: String) = feed.toggleLang(name)
+    fun clearNarrowing() = feed.clearNarrowing()
 
-    /** Open the Spikes tab: all three feeds merged, ranked by recent spike. */
-    fun selectSpikes() = selectFeed(FeedId.SPIKES)
+    suspend fun discussions(story: Story): List<Story> = feed.discussions(story)
 
-    /** Open the Wikipedia World tab (In the news + Most read). */
-    fun selectWorld() = selectFeed(FeedId.WORLD)
-
-    /** If the active top tab is hidden in Settings, open the first enabled tab. */
-    fun ensureVisibleTab(s: Settings = settings.value) {
-        val cur = _ui.value
-        val next = FeedCatalog.resolveOrFallback(cur.feedId, s.feedVisibility())
-        if (next == cur.feedId) return
-        selectFeed(next)
-    }
-
-    /**
-     * Switch the top feed tab by [FeedId] at the Source seam.
-     * Remembers hours, mode, filters, topic, and language for each tab
-     * and restores them when you come back.
-     */
-    fun selectFeed(feedId: FeedId) {
-        val cur = _ui.value
-        if (cur.feedId == feedId) return
-
-        tabMemory[cur.feedId.tabKey] = TabMemory(
-            hours = cur.hours,
-            mode = cur.mode,
-            filter = cur.filter,
-            topic = cur.topic,
-            lang = cur.lang,
-            spikesView = cur.spikesView,
-            spikesCreatedWithin = cur.spikesCreatedWithin,
-            spikesSource = cur.spikesSource,
-        )
-        saveTabs()
-
-        val saved = tabMemory[feedId.tabKey]
-        val spikes = feedId.isSpikes
-        val world = feedId.isWorld
-        val official = feedId.slotOfficial
-        val spikesCreatedWithin = if (spikes) {
-            normalizeSpikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
-        } else {
-            cur.spikesCreatedWithin
-        }
-        val hours = when {
-            world -> cur.hours
-            spikes -> spikesCreatedWithin
-            else -> normalizeTabHours(official, saved?.hours ?: cur.hours)
-        }
-        val mode = when {
-            world -> cur.mode
-            spikes -> Mode.RISING
-            else -> saved?.mode ?: cur.mode
-        }
-        val filter = when {
-            world -> Filter.ALL
-            spikes -> saved?.filter ?: Filter.ALL
-            else -> normalizeTabFilter(official, saved?.filter ?: cur.filter)
-        }
-        val topic = if (world) "" else saved?.topic.orEmpty()
-        val lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else ""
-        val spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES
-        val spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL
-
-        settings.update { it.withFeedId(feedId, hours = hours, mode = mode) }
-        _ui.value = cur.copy(
-            feedId = feedId,
-            hours = hours,
-            mode = mode,
-            filter = filter,
-            topic = topic,
-            lang = lang,
-            spikesView = spikesView,
-            spikesCreatedWithin = spikesCreatedWithin,
-            spikesSource = spikesSource,
-            trouble = null,
-            olderLoading = false,
-            limit = PAGE,
-            query = if (world) "" else cur.query,
-        )
-        switched()
-    }
-
-    /**
-     * Switch Hacker News / Trending / New Repos (slot feeds). Prefer [selectFeed].
-     */
-    fun selectFeedTab(source: Source, ghOfficial: Boolean) {
-        val id = when {
-            source == Source.HN -> FeedId.HN
-            ghOfficial -> FeedId.GH_TRENDING
-            else -> FeedId.GH_NEW
-        }
-        selectFeed(id)
-    }
-
-    fun selectSpikesView(view: SpikesView) {
-        if (!_ui.value.spikes || view == _ui.value.spikesView) return
-        _ui.value = _ui.value.copy(spikesView = view)
-        rememberCurrentTab()
-    }
-
-    /** Spikes: only posts created within the last 6 / 12 / 24 hours. */
-    fun selectSpikesCreatedWithin(hours: Int) {
-        if (!_ui.value.spikes) return
-        val next = normalizeSpikesCreatedWithin(hours)
-        if (next == _ui.value.spikesCreatedWithin) return
-        lastSpikesWordOrder = emptyList()
-        settings.update { it.copy(hours = next) }
-        _ui.value = _ui.value.copy(
-            spikesCreatedWithin = next,
-            hours = next,
-            trouble = null,
-            olderLoading = false,
-            limit = PAGE,
-        )
-        rememberCurrentTab()
-        switched()
-    }
-
-    /** Spikes: All / HN / Trending / New source filter. */
-    fun selectSpikesSource(source: SpikesSource) {
-        if (!_ui.value.spikes || source == _ui.value.spikesSource) return
-        _ui.value = _ui.value.copy(spikesSource = source, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    /** Filter spikes stories by [word] and show the story list. */
-    fun pickSpikesWord(word: String) {
-        if (!_ui.value.spikes || word.isEmpty()) return
-        _ui.value = _ui.value.copy(topic = word, spikesView = SpikesView.STORIES, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    fun selectMode(mode: Mode) {
-        if (mode == _ui.value.mode) return
-        settings.update { it.copy(mode = mode) }
-        _ui.value = _ui.value.copy(mode = mode, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    fun selectHours(hours: Int) {
-        if (hours != 1 && hours != 6 && hours != 12 && hours != 24) return
-        val next = normalizeHours(hours)
-        if (next == _ui.value.hours) return
-        settings.update { it.copy(hours = next) }
-        // Word ranks are not comparable across windows.
-        if (_ui.value.spikes) lastSpikesWordOrder = emptyList()
-        _ui.value = _ui.value.copy(hours = next, trouble = null, olderLoading = false, limit = PAGE)
-        rememberCurrentTab()
-        switched()
-    }
-
-    fun selectGhOfficial(official: Boolean) {
-        selectFeed(if (official) FeedId.GH_TRENDING else FeedId.GH_NEW)
-    }
-
-    fun setQuery(query: String) {
-        if (query == _ui.value.query) return
-        _ui.value = _ui.value.copy(query = query, limit = PAGE)
-        render()
-    }
-
-    fun selectFilter(filter: Filter) {
-        if (filter == _ui.value.filter) return
-        _ui.value = _ui.value.copy(filter = filter, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    /** Tapping the chip in use clears it. */
-    fun toggleTopic(word: String) {
-        _ui.value = _ui.value.copy(topic = if (_ui.value.topic == word) "" else word, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    fun toggleLang(name: String) {
-        _ui.value = _ui.value.copy(lang = if (_ui.value.lang == name) "" else name, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    fun clearNarrowing() {
-        _ui.value = _ui.value.copy(filter = Filter.ALL, topic = "", lang = "", limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
-    /**
-     * Hacker News threads about [story]'s link, best first. For a GitHub repo
-     * that is every thread linking into it. Answers are kept for a while.
-     */
-    suspend fun discussions(story: Story): List<Story> {
-        val now = nowSec()
-        threads[story.id]?.let { (at, list) -> if (now - at < THREADS_TTL_SEC) return list }
-        val list = withContext(Dispatchers.IO) {
-            val body = client.fetch(TrendingCore.discussUrl(story.url))
-            TrendingCore.discussions(body, story.id)
-        }
-        threads[story.id] = now to list
-        return list
-    }
-
-    fun showMore() {
-        _ui.value = _ui.value.copy(limit = _ui.value.limit + PAGE)
-        render()
-    }
+    fun showMore() = feed.showMore()
 
     fun markSeen(id: String) {
-        val current = _ui.value.seen
-        if (id in current) return
-        setSeen((listOf(id) + current).take(200))
+        val next = seenMarks.markSeen(_ui.value.seen, id) ?: return
+        feed.applySeen(next)
     }
 
     fun markUnseen(id: String) {
-        setSeen(_ui.value.seen - id)
+        feed.applySeen(seenMarks.markUnseen(_ui.value.seen, id))
     }
 
     /** Clears every mark and returns them, so the screen can offer undo. */
     fun clearSeen(): List<String> {
-        val before = _ui.value.seen
-        setSeen(emptyList())
+        val (before, next) = seenMarks.clear(_ui.value.seen)
+        feed.applySeen(next)
         return before
     }
 
-    fun restoreSeen(marks: List<String>) = setSeen(marks)
+    fun restoreSeen(marks: List<String>) = feed.applySeen(seenMarks.restore(marks))
 
-    private fun setSeen(next: List<String>) {
-        settings.update { it.copy(seen = next) }
-        _ui.value = _ui.value.copy(seen = next)
-        // Unread counts and the unread filter follow the marks.
-        render()
-    }
-
-    /** Download what is on screen again, keeping the current rows until the new ones land. */
-    fun refresh() = refresh(force = true)
-
-    private fun refresh(force: Boolean) {
-        val cur = _ui.value
-        when (cur.feedId.refresh) {
-            FeedRefresh.WORLD -> {
-                refreshWorld(force)
-                return
-            }
-            FeedRefresh.SPIKES -> {
-                refreshSpikes(force)
-                return
-            }
-            FeedRefresh.SLOT -> Unit
-        }
-        val source = cur.source
-        val hours = cur.hours
-        val slot = Slots.key(source, hours, cur.ghOfficial)
-        // Hacker News windows share one download; let a running one finish.
-        if (!force && loadJob?.isActive == true && loadingSlot == slot) return
-        loadJob?.cancel()
-        val gen = ++generation
-        loadingSlot = slot
-        loadJob = viewModelScope.launch {
-            render(loading = true, trouble = null, older = false)
-            try {
-                download(source, hours) { gen == generation }
-                if (gen != generation) return@launch
-                render(loading = false, trouble = null, older = false)
-                afterDownload(slot)
-                prefetch()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen != generation) return@launch
-                render(loading = false, trouble = troubleFor(source, e), older = false)
-            }
-        }
-    }
-
-    private fun refreshWorld(force: Boolean) {
-        if (!force && loadJob?.isActive == true && loadingSlot == Slots.WORLD) return
-        val cached = _ui.value.worldFeed
-        if (!force && cached != null && nowSec() - cached.fetched <= FRESH_SEC) {
-            render(loading = false, trouble = null, older = false)
-            return
-        }
-        loadJob?.cancel()
-        val gen = ++generation
-        loadingSlot = Slots.WORLD
-        loadJob = viewModelScope.launch {
-            render(loading = true, trouble = null, older = false)
-            try {
-                val now = nowSec()
-                val raw = withContext(Dispatchers.IO) { WorldFeedClient.fetchRaw(client, now) }
-                if (gen != generation) return@launch
-                val feed = WorldFeedClient.parse(raw, now)
-                withContext(Dispatchers.IO) {
-                    cache.saveRaw(Slots.WORLD, WorldFeedClient.wrapForCache(raw, now))
-                }
-                if (gen != generation) return@launch
-                _ui.value = _ui.value.copy(worldFeed = feed)
-                render(loading = false, trouble = null, older = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen != generation) return@launch
-                val msg = when {
-                    e is HttpStatusException -> "Wikipedia is unavailable (HTTP ${e.code})."
-                    else -> "Could not reach Wikipedia. Check your connection."
-                }
-                render(loading = false, trouble = msg, older = false)
-            }
-        }
-    }
-
-    /** Pull HN + Official Trending + New Repos so the Spikes merge is complete. */
-    private fun refreshSpikes(force: Boolean) {
-        val cur = _ui.value
-        val plan = Slots.spikes(cur.spikesCreatedWithin)
-        if (!force && loadJob?.isActive == true && loadingSlot == "spikes") return
-        loadJob?.cancel()
-        val gen = ++generation
-        loadingSlot = "spikes"
-        loadJob = viewModelScope.launch {
-            render(loading = true, trouble = null, older = false)
-            var lastError: Exception? = null
-            suspend fun one(source: Source, hours: Int, official: Boolean) {
-                if (gen != generation) return
-                val slot = Slots.key(source, hours, official)
-                if (!force && !slotNeedsNetwork(source, hours, FRESH_SEC, official = official)) return
-                try {
-                    download(source, hours, official = official, onScreen = { gen == generation })
-                    afterDownload(slot)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                }
-            }
-            try {
-                for (slot in plan.fetches) one(slot.source, slot.hours, slot.official)
-                if (gen != generation) return@launch
-                render(loading = false, trouble = lastError?.let { troubleFor(Source.HN, it) }, older = false)
-                prefetch()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen != generation) return@launch
-                render(loading = false, trouble = troubleFor(Source.HN, e), older = false)
-            }
-        }
-    }
-
-    /** Show the new choice at once from memory, then top it up from the network if needed. */
-    private fun switched() {
-        val slot = Slots.key(_ui.value.source, _ui.value.hours, _ui.value.ghOfficial)
-        val busy = loadJob?.isActive == true && loadingSlot == slot
-        render(loading = busy || needsNetwork(FRESH_SEC), trouble = null, older = false)
-        if (needsNetwork(FRESH_SEC)) refresh(force = false)
-    }
-
-    /**
-     * Fill every other slot quietly, so the next switch is instant too. GitHub
-     * search allows 10 requests a minute, so these are spaced out.
-     */
-    private fun prefetch() {
-        if (prefetchJob?.isActive == true) return
-        prefetchJob = viewModelScope.launch {
-            for ((source, hours, official) in Slots.PREFETCH) {
-                val slot = Slots.key(source, hours, official)
-                if (slot == loadingSlot && loadJob?.isActive == true) continue
-                if (!slotNeedsNetwork(source, hours, PREFETCH_MAX_AGE_SEC, official)) continue
-                try {
-                    download(source, hours, official = official, onScreen = { false })
-                    afterDownload(slot)
-                    val ui = _ui.value
-                    if (ui.spikes || Slots.key(ui.source, ui.hours, ui.ghOfficial) == slot) render()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // A background fill failing is fine; the user's own refresh will say why.
-                }
-                delay(PREFETCH_GAP_MS)
-            }
-        }
-    }
-
-    private suspend fun download(
-        source: Source,
-        hours: Int,
-        official: Boolean = settings.value.ghOfficial,
-        onScreen: () -> Boolean,
-    ) {
-        val slot = Slots.key(source, hours, official)
-        val origin = TrendingCore.window(nowSec(), Slots.fetchHours(source, hours)).origin
-        if (source == Source.GH) {
-            val url = if (official) {
-                "https://github.com/trending?since=${Slots.officialSince(hours)}"
-            } else {
-                TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
-            }
-            val page = client.fetch(url)
-            withContext(Dispatchers.Default) {
-                TrendingCore.ingest(slot, Source.GH, origin, nowSec(), page, append = false)
-            }
-            return
-        }
-        val page0 = client.fetch(TrendingCore.hnUrl(origin))
-        var chunk = withContext(Dispatchers.Default) {
-            TrendingCore.ingest(slot, Source.HN, origin, nowSec(), page0, append = false)
-        }
-        // Algolia answers at most 1000 hits per query. A full page means older
-        // stories are missing, so ask again for the ones before the oldest seen.
-        var more = chunk.count >= HN_PAGE && chunk.oldest > origin
-        if (onScreen()) render(loading = false, trouble = null, older = more)
-        var rounds = 0
-        while (more && rounds < HN_MAX_EXTRA_PAGES) {
-            val before = chunk.oldest
-            val page = try {
-                client.fetch(TrendingCore.hnUrl(origin, before))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: IOException) {
-                break // The newest rows are enough to draw.
-            }
-            chunk = withContext(Dispatchers.Default) {
-                TrendingCore.ingest(slot, Source.HN, origin, nowSec(), page, append = true)
-            }
-            rounds++
-            more = chunk.count >= HN_PAGE && chunk.oldest in (origin + 1) until before
-            if (onScreen()) render(loading = false, trouble = null, older = more)
-        }
-    }
-
-    /** Disk cache and alert check run outside the load job so a new refresh cannot cut them off. */
-    private fun afterDownload(slot: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            cache.save(slot)
-            cache.saveHistory()
-            alerts.check(listOf(slot))
-            try {
-                app.karmugil.trending.widget.BreakoutWidgetProvider.refreshAll(getApplication())
-            } catch (_: Exception) {
-                // Home-screen widget update is best-effort.
-            }
-        }
-    }
-
-    private fun needsNetwork(maxAgeSec: Long): Boolean {
-        val cur = _ui.value
-        return when (cur.feedId.refresh) {
-            FeedRefresh.WORLD -> {
-                val feed = cur.worldFeed ?: return true
-                nowSec() - feed.fetched > maxAgeSec
-            }
-            FeedRefresh.SPIKES -> Slots.spikes(cur.spikesCreatedWithin).fetches
-                .any { slotNeedsNetwork(it.source, it.hours, maxAgeSec, official = it.official) }
-            FeedRefresh.SLOT -> slotNeedsNetwork(cur.source, cur.hours, maxAgeSec, official = cur.ghOfficial)
-        }
-    }
-
-    /** True when the slot is missing, from an older window, or older than [maxAgeSec]. */
-    private fun slotNeedsNetwork(
-        source: Source,
-        hours: Int,
-        maxAgeSec: Long,
-        official: Boolean = settings.value.ghOfficial,
-    ): Boolean {
-        val info = TrendingCore.slotInfo(Slots.key(source, hours, official)) ?: return true
-        val now = nowSec()
-        return info.origin != TrendingCore.window(now, Slots.fetchHours(source, hours)).origin ||
-            now - info.fetched > maxAgeSec
-    }
-
-    private fun tick() {
-        if (loadJob?.isActive == true) {
-            _ui.value = _ui.value.copy(nowSec = nowSec())
-            return
-        }
-        if (needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false) else render()
-    }
-
-    private fun troubleFor(source: Source, e: Exception): String {
-        val base = TrendingCore.troubleMessage(source, (e as? HttpStatusException)?.code)
-        val wait = (e as? HttpStatusException)?.retryAfterSec
-        return if (wait != null && wait in 1..3600 && "Try again" !in base) "$base Try again in ${wait}s." else base
-    }
-
-    private fun render(
-        loading: Boolean = _ui.value.loading,
-        trouble: String? = _ui.value.trouble,
-        older: Boolean = _ui.value.olderLoading,
-    ) {
-        val cur = _ui.value
-        val now = nowSec()
-        val s = settings.value
-        val options = FeedOptions(
-            hideSpam = s.hideSpam,
-            interests = s.interests,
-            sensitivity = s.sensitivity,
-            query = cur.query,
-            limit = cur.limit,
-            topic = cur.topic,
-            lang = cur.lang,
-            only = cur.filter.flags,
-            seen = cur.seen,
-            unreadOnly = cur.filter == Filter.UNREAD,
-        )
-        val feed = when (cur.feedId.refresh) {
-            FeedRefresh.WORLD -> null
-            FeedRefresh.SPIKES -> spikesFeed(cur, now, options)
-            FeedRefresh.SLOT -> TrendingCore.feed(
-                Slots.key(cur.source, cur.hours, cur.ghOfficial),
-                cur.mode,
-                cur.hours,
-                now,
-                options,
-            ) ?: previewFor(cur, now, options)
-        }
-        val wordTrends = if (cur.feedId.isSpikes) {
-            rankSpikesWords(feed?.topics.orEmpty())
-        } else {
-            lastSpikesWordOrder = emptyList()
-            emptyList()
-        }
-        _ui.value = cur.copy(
-            nowSec = now,
-            window = TrendingCore.window(now, cur.hours),
-            loading = loading,
-            trouble = trouble,
-            olderLoading = older,
-            feed = feed,
-            spikesWordTrends = wordTrends,
-        )
-        if (cur.feedId.refresh != FeedRefresh.WORLD) loadBriefing()
-    }
-
-    /** Compare current topic order to the last snapshot and attach up/down moves. */
-    private fun rankSpikesWords(topics: List<Topic>): List<SpikesWordTrend> {
-        val previous = lastSpikesWordOrder
-            .withIndex()
-            .associate { (i, word) -> word to (i + 1) }
-        val trends = topics.mapIndexed { i, topic ->
-            val rank = i + 1
-            val key = topic.word.lowercase()
-            val prev = previous[key]
-            val move = when {
-                prev == null -> null
-                else -> prev - rank // climbed if previous place was worse (higher number)
-            }
-            SpikesWordTrend(topic = topic, rank = rank, move = move)
-        }
-        lastSpikesWordOrder = topics.map { it.word.lowercase() }
-        return trends
-    }
-
-    /**
-     * Hacker News + Official Trending + New Repos, merged and ranked in the core.
-     * A missing exact slot falls back to a wider download of the same feed.
-     */
-    private fun spikesFeed(cur: TrendingUi, now: Long, options: FeedOptions): Feed? {
-        val plan = Slots.spikes(cur.spikesCreatedWithin)
-        val request = SpikesRequest(
-            hn = SpikesInput(plan.hn.slots, plan.hn.hours),
-            trending = SpikesInput(plan.trending.slots, plan.trending.hours),
-            newRepos = SpikesInput(plan.newRepos.slots, plan.newRepos.hours),
-            createdWithin = plan.createdWithin,
-            source = cur.spikesSource,
-        )
-        return TrendingCore.spikes(request, now, options)
-    }
-
-    /** A wider GitHub window cut down to this one, shown while the exact list loads. */
-    private fun previewFor(cur: TrendingUi, now: Long, options: FeedOptions): Feed? {
-        if (cur.source != Source.GH) return null
-        return Slots.previewKeys(cur.hours, cur.ghOfficial)
-            .firstNotNullOfOrNull { TrendingCore.feed(it, cur.mode, cur.hours, now, options) }
-    }
-
-    private fun initial(): TrendingUi {
-        val now = nowSec()
-        val s = settings.value
-        // Resolve remembered tab through the Source seam; skip hidden tabs on cold start.
-        val preferred = FeedId.fromPersisted(
-            world = s.world && !s.spikes,
-            spikes = s.spikes,
-            source = s.source,
-            ghOfficial = s.ghOfficial,
-        )
-        val feedId = FeedCatalog.resolveOrFallback(preferred, s.feedVisibility())
-        val spikes = feedId.isSpikes
-        val world = feedId.isWorld
-        val hours = if (spikes) normalizeSpikesCreatedWithin(s.hours) else s.hours
-        val mode = if (spikes) Mode.RISING else s.mode
-        val official = feedId.slotOfficial
-        val saved = tabMemory[feedId.tabKey]
-        return TrendingUi(
-            feedId = feedId,
-            mode = mode,
-            hours = hours,
-            seen = s.seen,
-            loading = true,
-            trouble = null,
-            olderLoading = false,
-            feed = null,
-            window = TrendingCore.window(now, hours),
-            nowSec = now,
-            query = "",
-            limit = PAGE,
-            worldFeed = null,
-            spikesCreatedWithin = if (spikes) hours else saved?.spikesCreatedWithin ?: 24,
-            filter = if (spikes || world) Filter.ALL else normalizeTabFilter(official, saved?.filter ?: Filter.ALL),
-            lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else "",
-            spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES,
-            spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL,
-        )
-    }
-
-    private fun saveTabs() {
-        val json = writeTabs(tabMemory)
-        if (json != settings.value.tabs) settings.update { it.copy(tabs = json) }
-    }
-
-    private fun nowSec(): Long = System.currentTimeMillis() / 1000
-
-    private fun rememberCurrentTab() {
-        val cur = _ui.value
-        tabMemory[cur.feedId.tabKey] = TabMemory(
-            hours = cur.hours,
-            mode = cur.mode,
-            filter = cur.filter,
-            topic = cur.topic,
-            lang = cur.lang,
-            spikesView = cur.spikesView,
-            spikesCreatedWithin = cur.spikesCreatedWithin,
-            spikesSource = cur.spikesSource,
-        )
-        saveTabs()
-    }
-
-    private companion object {
-        const val TICK_MS = 30_000L
-        /** Switching to a slot within this many seconds of its download reuses it as is. */
-        const val FRESH_SEC = 3 * 60L
-        /** While visible, refresh rows older than this. */
-        const val AUTO_REFRESH_SEC = 5 * 60L
-        /** Background fills skip slots younger than this. */
-        const val PREFETCH_MAX_AGE_SEC = 10 * 60L
-        const val PREFETCH_GAP_MS = 1_500L
-        const val HN_PAGE = 1000
-        const val HN_MAX_EXTRA_PAGES = 3
-        const val PAGE = 30
-        const val THREADS_TTL_SEC = 10 * 60L
-
-        fun normalizeTabHours(ghOfficial: Boolean, hours: Int): Int {
-            val normalized = normalizeHours(hours)
-            return if (ghOfficial && normalized == 12) 1 else normalized
-        }
-
-        fun normalizeTabFilter(ghOfficial: Boolean, filter: Filter): Filter =
-            if (ghOfficial && (filter == Filter.SECURITY || filter == Filter.RISING)) Filter.ALL
-            else filter
-    }
-}
-
-/** Saved controls for one feed tab. */
-private data class TabMemory(
-    val hours: Int,
-    val mode: Mode,
-    val filter: Filter,
-    val topic: String,
-    val lang: String,
-    val spikesView: SpikesView = SpikesView.STORIES,
-    val spikesCreatedWithin: Int = 24,
-    val spikesSource: SpikesSource = SpikesSource.ALL,
-)
-
-private fun normalizeSpikesCreatedWithin(hours: Int): Int = Slots.spikesCreatedWithin(hours)
-
-/** Topic is left out on purpose: topics change hour to hour, so an old one would hide everything. */
-private fun writeTabs(tabs: Map<String, TabMemory>): String {
-    val root = org.json.JSONObject()
-    for ((key, t) in tabs) {
-        root.put(
-            key,
-            org.json.JSONObject()
-                .put("hours", t.hours)
-                .put("mode", t.mode.key)
-                .put("filter", t.filter.key)
-                .put("lang", t.lang)
-                .put("spikesView", t.spikesView.name)
-                .put("spikesCreatedWithin", t.spikesCreatedWithin)
-                .put("spikesSource", t.spikesSource.name),
-        )
-    }
-    return root.toString()
-}
-
-private fun readTabs(json: String): HashMap<String, TabMemory> {
-    val out = HashMap<String, TabMemory>()
-    if (json.isBlank()) return out
-    val root = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return out
-    for (key in root.keys()) {
-        val o = root.optJSONObject(key) ?: continue
-        out[key] = TabMemory(
-            hours = normalizeHours(o.optInt("hours", 6)),
-            mode = Mode.from(o.optString("mode")),
-            filter = Filter.entries.firstOrNull { it.key == o.optString("filter") } ?: Filter.ALL,
-            topic = "",
-            lang = o.optString("lang"),
-            spikesView = SpikesView.entries.firstOrNull { it.name == o.optString("spikesView") } ?: SpikesView.STORIES,
-            spikesCreatedWithin = normalizeSpikesCreatedWithin(o.optInt("spikesCreatedWithin", 24)),
-            spikesSource = SpikesSource.entries.firstOrNull { it.name == o.optString("spikesSource") } ?: SpikesSource.ALL,
-        )
-    }
-    return out
+    fun refresh() = feed.refresh()
 }

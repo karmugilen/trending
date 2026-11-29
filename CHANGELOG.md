@@ -39,6 +39,12 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
+- Android: ViewModel deepened — `TrendingViewModel` is a thin Compose adapter over
+  `session/FeedSession` (download, cache, prefetch, tab memory, Source-seam render),
+  `session/RadarSession` (briefing load, catch-up, last-looked clocks),
+  `session/InterestEdits` (more/less like this), and `session/SeenMarks` (seen/unseen/clear).
+  Unit tests cover the new module interfaces (`SeenMarksTest`, `InterestEditsTest`,
+  `RadarSessionTest`, `TabMemoryTest`); ViewModel ~266 LOC (was ~1014).
 - Android: Source seam deepened — `logic/FeedCatalog.kt` holds feed identity (`FeedId`),
   visibility (`FeedVisibility`), tab keys, and refresh paths so World / HN / Trending / New /
   Spikes are adapters at one module. ViewModel + Screen select by `FeedId` instead of
