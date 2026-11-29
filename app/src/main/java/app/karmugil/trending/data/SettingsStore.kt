@@ -62,20 +62,23 @@ data class Settings(
     val spikes: Boolean = false,
     /**
      * Top feed tab was World when the app last closed.
-     * Default true so brand-new installs land on world news; existing installs
-     * keep their remembered HN/Trending/New/Spikes tab (see [SettingsStore.read]).
+     * Default false so brand-new installs land on HN (World tab is opt-in).
      */
-    val world: Boolean = true,
+    val world: Boolean = false,
     /** Per-tab time window, list and filters (JSON), restored after a restart. */
     val tabs: String = "",
     /** First-run onboarding finished (or skipped). */
     val onboarded: Boolean = false,
-    /** One notification a day with the top stories. */
-    val dailyBrief: Boolean = false,
-    /** Local hour (0–23) for the daily brief. Default 08:00. */
-    val dailyBriefHour: Int = 8,
-    /** Local minute (0–59) for the daily brief. */
-    val dailyBriefMinute: Int = 0,
+    /** Show the World (Wikipedia) top tab. Default off; turn on in Settings. */
+    val showWorld: Boolean = false,
+    /** Show the Hacker News top tab. Default on. */
+    val showHn: Boolean = true,
+    /** Show the GitHub Trending top tab. Default on. */
+    val showTrending: Boolean = true,
+    /** Show the GitHub New Repos top tab. Default off; turn on in Settings. */
+    val showNew: Boolean = false,
+    /** Show the Spikes top tab. Default off; turn on in Settings. */
+    val showSpikes: Boolean = false,
 ) {
     fun alertConfig(): AlertConfig = AlertConfig(
         breaking = notifyBreaking,
@@ -85,6 +88,26 @@ data class Settings(
         hn = notifyHn,
         gh = notifyGh,
     )
+
+    /** True when the given top tab is enabled in Settings. */
+    fun showsFeed(
+        world: Boolean = false,
+        spikes: Boolean = false,
+        source: Source = Source.HN,
+        ghOfficial: Boolean = false,
+    ): Boolean = when {
+        world -> showWorld
+        spikes -> showSpikes
+        source == Source.HN -> showHn
+        ghOfficial -> showTrending
+        else -> showNew
+    }
+
+    /** At least one top tab stays on. */
+    fun withAtLeastOneFeed(): Settings {
+        if (showWorld || showHn || showTrending || showNew || showSpikes) return this
+        return copy(showHn = true)
+    }
 }
 
 /**
@@ -115,9 +138,7 @@ class SettingsStore private constructor(context: Context) {
         intervalMin = s.intervalMin.coerceAtLeast(15),
         interests = s.interests.map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }.take(MAX_INTERESTS),
-        dailyBriefHour = s.dailyBriefHour.coerceIn(0, 23),
-        dailyBriefMinute = s.dailyBriefMinute.coerceIn(0, 59),
-    )
+    ).withAtLeastOneFeed()
 
     private fun read(): Settings = clean(
         Settings(
@@ -145,8 +166,8 @@ class SettingsStore private constructor(context: Context) {
             lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
             ghOfficial = prefs.getBoolean("ghOfficial", false),
             spikes = prefs.getBoolean("spikes", false),
-            // New installs (no schema yet) default to World; upgrades keep the last tab.
-            world = if (!prefs.contains(KEY_SCHEMA)) true else prefs.getBoolean("world", false),
+            // New installs land on HN (World/New/Spikes tabs default hidden).
+            world = if (!prefs.contains(KEY_SCHEMA)) false else prefs.getBoolean("world", false),
             tabs = prefs.getString("tabs", "").orEmpty(),
             // Brand-new installs see onboarding. Upgrades that already had a schema
             // skip it so existing users are not forced through the welcome flow.
@@ -155,9 +176,12 @@ class SettingsStore private constructor(context: Context) {
                 prefs.contains(KEY_SCHEMA) -> true
                 else -> false
             },
-            dailyBrief = prefs.getBoolean("dailyBrief", false),
-            dailyBriefHour = prefs.getInt("dailyBriefHour", 8),
-            dailyBriefMinute = prefs.getInt("dailyBriefMinute", 0),
+            // Defaults: HN + GitHub Trending on; World / New / Spikes off until chosen.
+            showWorld = prefs.getBoolean("showWorld", false),
+            showHn = prefs.getBoolean("showHn", true),
+            showTrending = prefs.getBoolean("showTrending", true),
+            showNew = prefs.getBoolean("showNew", false),
+            showSpikes = prefs.getBoolean("showSpikes", false),
         ),
     )
 
@@ -192,9 +216,14 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("world", s.world)
             .putString("tabs", s.tabs)
             .putBoolean("onboarded", s.onboarded)
-            .putBoolean("dailyBrief", s.dailyBrief)
-            .putInt("dailyBriefHour", s.dailyBriefHour)
-            .putInt("dailyBriefMinute", s.dailyBriefMinute)
+            .remove("dailyBrief")
+            .remove("dailyBriefHour")
+            .remove("dailyBriefMinute")
+            .putBoolean("showWorld", s.showWorld)
+            .putBoolean("showHn", s.showHn)
+            .putBoolean("showTrending", s.showTrending)
+            .putBoolean("showNew", s.showNew)
+            .putBoolean("showSpikes", s.showSpikes)
             .apply()
     }
 

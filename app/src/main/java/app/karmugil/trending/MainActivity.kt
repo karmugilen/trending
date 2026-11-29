@@ -38,7 +38,6 @@ import app.karmugil.trending.data.SavedStore
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.ThemeMode
 import app.karmugil.trending.logic.Story
-import app.karmugil.trending.notify.DailyBriefScheduler
 import app.karmugil.trending.notify.Notifier
 import app.karmugil.trending.notify.WatchScheduler
 import app.karmugil.trending.ui.OnboardingScreen
@@ -83,31 +82,26 @@ class MainActivity : ComponentActivity() {
             TrendingTheme(settings) {
                 if (!settings.onboarded) {
                     OnboardingScreen(
-                        onFinished = { interests, enableDailyBrief ->
+                        onFinished = { result ->
                             store.update {
                                 it.copy(
                                     onboarded = true,
-                                    interests = if (interests.isEmpty()) it.interests else interests,
-                                    dailyBrief = enableDailyBrief,
-                                    notify = it.notify || enableDailyBrief,
+                                    interests = if (result.interests.isEmpty()) it.interests else result.interests,
+                                    showWorld = result.showWorld,
+                                    showHn = result.showHn,
+                                    showTrending = result.showTrending,
+                                    showNew = result.showNew,
+                                    showSpikes = result.showSpikes,
                                 )
                             }
-                            DailyBriefScheduler.apply(this@MainActivity, store.value)
+                            model.ensureVisibleTab(store.value)
                             WatchScheduler.apply(this@MainActivity, store.value)
                         },
-                        onRequestNotifications = ::requestNotifications,
                     )
                     return@TrendingTheme
                 }
+                // Always open on the feed. Radar is only via the toolbar button.
                 var page by rememberSaveable { mutableStateOf(PAGE_FEED) }
-                var radarOfferChecked by rememberSaveable { mutableStateOf(false) }
-                LaunchedEffect(settings.onboarded) {
-                    if (!settings.onboarded || radarOfferChecked) return@LaunchedEffect
-                    radarOfferChecked = true
-                    if (model.offerRadarOnLaunch()) {
-                        page = PAGE_RADAR
-                    }
-                }
                 AnimatedContent(
                     targetState = page,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -162,6 +156,11 @@ class MainActivity : ComponentActivity() {
                             saved = remember(saved) { saved.mapTo(HashSet()) { it.story.id } },
                             hasInterests = settings.interests.isNotEmpty(),
                             interests = settings.interests,
+                            showWorld = settings.showWorld,
+                            showHn = settings.showHn,
+                            showTrending = settings.showTrending,
+                            showNew = settings.showNew,
+                            showSpikes = settings.showSpikes,
                             actions = TrendingActions(
                                 onSource = model::selectSource,
                                 onMode = model::selectMode,

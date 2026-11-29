@@ -1,8 +1,8 @@
 package app.karmugil.trending
 
 import android.app.Application
+import androidx.work.WorkManager
 import app.karmugil.trending.data.SettingsStore
-import app.karmugil.trending.notify.DailyBriefScheduler
 import app.karmugil.trending.notify.Notifier
 import app.karmugil.trending.notify.WatchScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -18,20 +18,13 @@ class TrendingApp : Application() {
         super.onCreate()
         app.karmugil.trending.data.FeedClient.init(cacheDir)
         Notifier.createChannels(this)
+        // Drop any leftover daily-brief WorkManager jobs from older builds.
+        WorkManager.getInstance(this).cancelUniqueWork("trending-daily-brief")
         scope.launch {
             val store = SettingsStore.get(this@TrendingApp)
             store.flow.map { it.notify to it.intervalMin }.distinctUntilChanged().collect {
                 WatchScheduler.apply(this@TrendingApp, store.value)
             }
-        }
-        scope.launch {
-            val store = SettingsStore.get(this@TrendingApp)
-            store.flow
-                .map { Triple(it.dailyBrief, it.dailyBriefHour, it.dailyBriefMinute) }
-                .distinctUntilChanged()
-                .collect {
-                    DailyBriefScheduler.apply(this@TrendingApp, store.value)
-                }
         }
     }
 

@@ -255,6 +255,12 @@ fun TrendingScreen(
     saved: Set<String>,
     hasInterests: Boolean,
     interests: List<String> = emptyList(),
+    /** Which top tabs Settings allows (World / HN / Trending / New / Spikes). */
+    showWorld: Boolean = false,
+    showHn: Boolean = true,
+    showTrending: Boolean = true,
+    showNew: Boolean = false,
+    showSpikes: Boolean = false,
     actions: TrendingActions,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -330,6 +336,11 @@ fun TrendingScreen(
             showTopics = showTopics,
             onToggleTopics = { showTopics = !showTopics },
             hasInterests = hasInterests,
+            showWorld = showWorld,
+            showHn = showHn,
+            showTrending = showTrending,
+            showNew = showNew,
+            showSpikes = showSpikes,
             buzz = buzz,
             actions = actions,
             onSearch = { searching = true },
@@ -400,6 +411,11 @@ private class HeaderContent(
     val showTopics: Boolean,
     val onToggleTopics: () -> Unit,
     val hasInterests: Boolean,
+    val showWorld: Boolean = true,
+    val showHn: Boolean = true,
+    val showTrending: Boolean = true,
+    val showNew: Boolean = true,
+    val showSpikes: Boolean = true,
     val buzz: () -> Unit,
     val actions: TrendingActions,
     val onSearch: () -> Unit,
@@ -583,7 +599,7 @@ private fun TopBar(header: HeaderContent) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { header.buzz(); header.actions.onRadar() }, modifier = Modifier.size(36.dp)) {
-                    Icon(AppIcons.Radar, contentDescription = "Daily Radar", tint = colors.primary, modifier = Modifier.size(19.dp))
+                    Icon(AppIcons.Radar, contentDescription = "Radar", tint = colors.primary, modifier = Modifier.size(19.dp))
                 }
                 if (!ui.world) {
                     IconButton(onClick = { header.buzz(); header.onSearch() }, modifier = Modifier.size(36.dp)) {
@@ -682,28 +698,38 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val tabs = listOf(
-                    Triple("World", ui.world) {
-                        header.buzz()
-                        header.actions.onWorld()
-                    },
-                    Triple("HN", isHn) {
-                        header.buzz()
-                        header.actions.onFeedTab(Source.HN, false)
-                    },
-                    Triple("Trending", isOfficial) {
-                        header.buzz()
-                        header.actions.onFeedTab(Source.GH, true)
-                    },
-                    Triple("New", isGhNew) {
-                        header.buzz()
-                        header.actions.onFeedTab(Source.GH, false)
-                    },
-                    Triple("Spikes", ui.spikes) {
-                        header.buzz()
-                        header.actions.onSpikes()
-                    },
-                )
+                val tabs = buildList {
+                    if (header.showWorld) add(
+                        Triple("World", ui.world) {
+                            header.buzz()
+                            header.actions.onWorld()
+                        },
+                    )
+                    if (header.showHn) add(
+                        Triple("HN", isHn) {
+                            header.buzz()
+                            header.actions.onFeedTab(Source.HN, false)
+                        },
+                    )
+                    if (header.showTrending) add(
+                        Triple("Trending", isOfficial) {
+                            header.buzz()
+                            header.actions.onFeedTab(Source.GH, true)
+                        },
+                    )
+                    if (header.showNew) add(
+                        Triple("New", isGhNew) {
+                            header.buzz()
+                            header.actions.onFeedTab(Source.GH, false)
+                        },
+                    )
+                    if (header.showSpikes) add(
+                        Triple("Spikes", ui.spikes) {
+                            header.buzz()
+                            header.actions.onSpikes()
+                        },
+                    )
+                }
                 for ((label, selected, onClick) in tabs) {
                     FilterChip(
                         selected = selected,

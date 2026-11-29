@@ -16,7 +16,6 @@ import app.karmugil.trending.R
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.Alert
 import app.karmugil.trending.logic.AlertKind
-import app.karmugil.trending.logic.DailyBrief
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
 
@@ -28,18 +27,16 @@ object Notifier {
     private const val INTENT_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
     fun createChannels(context: Context) {
-        context.getSystemService(NotificationManager::class.java).createNotificationChannels(
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannels(
             listOf(
                 NotificationChannel("breaking", "Rising fast", NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel("security", "Security alerts", NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel("interests", "Your interests", NotificationManager.IMPORTANCE_DEFAULT),
-                NotificationChannel(
-                    DailyBrief.CHANNEL_ID,
-                    context.getString(R.string.brief_channel_name),
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ),
             ),
         )
+        // Older builds registered a daily-brief channel; drop it.
+        manager.deleteNotificationChannel("daily_brief")
     }
 
     /** Returns the number of alert notifications submitted, excluding summaries. */
@@ -134,39 +131,6 @@ object Notifier {
             ),
             suppressed = 0,
         )
-    }
-
-    /** Inbox-style daily digest; tap opens the app. */
-    fun postDailyBrief(context: Context, stories: List<Story>) {
-        if (!canPost(context)) return
-        createChannels(context)
-        val title = context.getString(R.string.brief_notif_title)
-        val lines = stories.map { it.title }.filter { it.isNotBlank() }.take(5)
-        val preview = lines.firstOrNull()
-            ?: context.getString(R.string.brief_notif_empty)
-        val style = NotificationCompat.InboxStyle().setBigContentTitle(title)
-        if (lines.isEmpty()) {
-            style.addLine(preview)
-        } else {
-            lines.forEach { style.addLine(it) }
-        }
-        val notification = NotificationCompat.Builder(context, DailyBrief.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_trending)
-            .setColor(COLOR)
-            .setContentTitle(title)
-            .setContentText(preview)
-            .setStyle(style)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(openIntent(context, "daily-brief", storyId = null, url = null))
-            .build()
-        try {
-            NotificationManagerCompat.from(context).notify(DailyBrief.NOTIFICATION_ID, notification)
-        } catch (_: SecurityException) {
-            // Permission can change between the check and notify.
-        }
     }
 
     private fun base(context: Context, kind: AlertKind): NotificationCompat.Builder =

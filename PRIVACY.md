@@ -20,7 +20,7 @@ To show feeds, the app downloads public data directly from these services:
 Like any web request, these services see your IP address and a generic app User-Agent. No identifier, account or personal data is sent. Their own privacy policies apply to those requests. Links you open go to your browser.
 
 ## Notifications
-If you turn on the daily brief or alerts, the app schedules them on your device. Nothing is sent to a server to do this.
+If you turn on alerts, the app schedules them on your device. Nothing is sent to a server to do this.
 
 ## Children
 The app is not directed at children under 13 and collects no data from anyone.

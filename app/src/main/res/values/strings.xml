@@ -25,14 +25,21 @@
     <string name="onboard_welcome_tagline">See what\'s trending around the world and in tech, in one calm feed.</string>
     <string name="onboard_benefit_1">World news and tech in one place</string>
     <string name="onboard_benefit_2">A calm feed — no ads, no account</string>
-    <string name="onboard_benefit_3">Optional daily brief of the top stories</string>
+    <string name="onboard_benefit_3">Pick the feeds you care about</string>
     <string name="onboard_interests_title">Pick your interests</string>
     <string name="onboard_interests_subtitle">We\'ll highlight matching stories in For you. You can change these anytime in Settings.</string>
-    <string name="onboard_brief_title">Daily brief</string>
-    <string name="onboard_brief_body">One notification a day with the top 5 stories, at a time you choose. Default is 8:00 AM. Change the time later in Settings.</string>
-    <string name="onboard_brief_turn_on">Turn on</string>
-    <string name="onboard_brief_not_now">Not now</string>
-    <string name="onboard_brief_denied">Notifications stay off. You can turn on Daily brief later in Settings → Radar &amp; Alerts.</string>
+    <string name="onboard_feeds_title">Which feeds do you want?</string>
+    <string name="onboard_feeds_subtitle">Hacker News and GitHub Trending start on. Turn on World, New, or Spikes if you want them. Change anytime in Settings → Feed &amp; Reading.</string>
+    <string name="onboard_feed_world">World</string>
+    <string name="onboard_feed_world_sub">Wikipedia news &amp; most read</string>
+    <string name="onboard_feed_hn">Hacker News</string>
+    <string name="onboard_feed_hn_sub">HN front page &amp; rising</string>
+    <string name="onboard_feed_trending">GitHub Trending</string>
+    <string name="onboard_feed_trending_sub">Official trending repos</string>
+    <string name="onboard_feed_new">New repos</string>
+    <string name="onboard_feed_new_sub">Freshly created GitHub projects</string>
+    <string name="onboard_feed_spikes">Spikes</string>
+    <string name="onboard_feed_spikes_sub">Breakouts across HN &amp; GitHub</string>
     <string name="onboard_chip_world_news">World news</string>
     <string name="onboard_chip_ai">AI</string>
     <string name="onboard_chip_science">Science</string>
@@ -45,18 +52,6 @@
     <string name="onboard_chip_gaming">Gaming</string>
     <string name="onboard_chip_privacy">Privacy</string>
     <string name="onboard_chip_space">Space</string>
-
-    <!-- Daily brief settings / notification (prefix brief_) -->
-    <string name="brief_settings_title">Daily brief</string>
-    <string name="brief_settings_subtitle">One notification a day with the top 5 stories</string>
-    <string name="brief_settings_time">Delivery time</string>
-    <string name="brief_settings_time_subtitle">When to send your daily brief</string>
-    <string name="brief_channel_name">Daily brief</string>
-    <string name="brief_notif_title">Your daily brief</string>
-    <string name="brief_notif_empty">Open Trending for today\'s top stories</string>
-    <string name="brief_time_picker_ok">Set time</string>
-    <string name="brief_time_picker_cancel">Cancel</string>
-    <string name="brief_enable_later_hint">Turn on notifications for Trending in system settings, then enable Daily brief here.</string>
 
     <!-- World tab (prefix world_) -->
     <string name="world_in_the_news">In the news</string>

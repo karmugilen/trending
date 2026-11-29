@@ -10,14 +10,17 @@
 - Android: World feed tab (first) shows Wikipedia “In the news” and “Most read” with view
   growth sparks, offline cache, pull-to-refresh, and CC BY-SA attribution. New installs land
   on World; returning users keep their last remembered tab.
-- Android: first-run onboarding (welcome → interests → optional daily brief); upgrades skip it.
+- Android: first-run onboarding (welcome → interests → feeds); upgrades skip it.
+- Android: Settings → Feed & Reading can hide World / HN / Trending / New / Spikes (at least one
+  stays on). Defaults: HN + GitHub Trending on; World / New / Spikes off. Onboarding asks which
+  feeds to keep with the same defaults.
 - Android: plain-language “why it’s trending” line on unread story cards (from score, age, flags).
-- Android: optional daily brief notification (scheduled locally); Settings can change the time.
+- Android: daily brief notification removed (Radar “since last looked” remains).
 - Android: remember the top feed tab (HN / Trending / New / Spikes) across app restarts.
 - Android: each tab's time window (1h / 6h / 12h / 24h, Today / This Week / This Month, Spikes
   ≤6h / ≤12h / ≤24h), list, filter, language and Spikes source/view are also remembered across restarts.
-- Android: after you leave and return, Radar opens first when there is new briefing content,
-  with a “Since … · N items” header and a Feed dismiss; otherwise the remembered tab stays.
+- Android: Radar stays a manual toolbar entry (no auto-open on launch). Radar screen still
+  shows “Since … · N items” when you open it.
 - Android: story long-press sheet can add/remove a topic keyword to local interests
   (“More / less like this”).
 

@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -62,19 +61,54 @@ private val InterestChips = listOf(
     R.string.onboard_chip_space to "space",
 )
 
+/** Choices collected during first-run onboarding. */
+data class OnboardingResult(
+    val interests: List<String>,
+    val showWorld: Boolean = false,
+    val showHn: Boolean = true,
+    val showTrending: Boolean = true,
+    val showNew: Boolean = false,
+    val showSpikes: Boolean = false,
+)
+
 /**
- * First-run walkthrough: welcome → interests → daily brief.
- * [onFinished] receives selected interest keywords and whether daily brief was turned on.
- * [onRequestNotifications] is called before finishing when the user taps Turn on.
+ * First-run walkthrough: welcome → interests → feeds.
+ * [onFinished] receives interests and which top tabs to show.
  */
 @Composable
 fun OnboardingScreen(
-    onFinished: (interests: List<String>, enableDailyBrief: Boolean) -> Unit,
-    onRequestNotifications: () -> Unit,
+    onFinished: (OnboardingResult) -> Unit,
 ) {
     var step by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf(setOf<String>()) }
+    // Defaults: HN + GitHub Trending on; others off until chosen.
+    var showWorld by remember { mutableStateOf(false) }
+    var showHn by remember { mutableStateOf(true) }
+    var showTrending by remember { mutableStateOf(true) }
+    var showNew by remember { mutableStateOf(false) }
+    var showSpikes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+
+    fun finish() {
+        var world = showWorld
+        var hn = showHn
+        var trending = showTrending
+        var newRepos = showNew
+        var spikes = showSpikes
+        if (!world && !hn && !trending && !newRepos && !spikes) {
+            hn = true
+        }
+        onFinished(
+            OnboardingResult(
+                interests = selected.toList(),
+                showWorld = world,
+                showHn = hn,
+                showTrending = trending,
+                showNew = newRepos,
+                showSpikes = spikes,
+            ),
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -89,7 +123,7 @@ fun OnboardingScreen(
             horizontalArrangement = Arrangement.End,
         ) {
             TextButton(
-                onClick = { onFinished(selected.toList(), false) },
+                onClick = { finish() },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(stringResource(R.string.onboard_skip))
@@ -112,7 +146,18 @@ fun OnboardingScreen(
                         selected = if (key in selected) selected - key else selected + key
                     },
                 )
-                else -> BriefStep()
+                else -> FeedsStep(
+                    showWorld = showWorld,
+                    showHn = showHn,
+                    showTrending = showTrending,
+                    showNew = showNew,
+                    showSpikes = showSpikes,
+                    onToggleWorld = { showWorld = !showWorld },
+                    onToggleHn = { showHn = !showHn },
+                    onToggleTrending = { showTrending = !showTrending },
+                    onToggleNew = { showNew = !showNew },
+                    onToggleSpikes = { showSpikes = !showSpikes },
+                )
             }
         }
 
@@ -158,27 +203,27 @@ fun OnboardingScreen(
                 }
             }
             else -> {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            onRequestNotifications()
-                            onFinished(selected.toList(), true)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(stringResource(R.string.onboard_brief_turn_on), style = MaterialTheme.typography.titleMedium)
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     OutlinedButton(
-                        onClick = { onFinished(selected.toList(), false) },
+                        onClick = { step = 1 },
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Text(stringResource(R.string.onboard_brief_not_now))
+                        Text(stringResource(R.string.onboard_back))
+                    }
+                    Button(
+                        onClick = { finish() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(stringResource(R.string.onboard_done), style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -296,48 +341,97 @@ private fun InterestsStep(
 }
 
 @Composable
-private fun BriefStep() {
+private fun FeedsStep(
+    showWorld: Boolean,
+    showHn: Boolean,
+    showTrending: Boolean,
+    showNew: Boolean,
+    showSpikes: Boolean,
+    onToggleWorld: () -> Unit,
+    onToggleHn: () -> Unit,
+    onToggleTrending: () -> Unit,
+    onToggleNew: () -> Unit,
+    onToggleSpikes: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val feeds = listOf(
+        Triple(R.string.onboard_feed_world, R.string.onboard_feed_world_sub, showWorld to onToggleWorld),
+        Triple(R.string.onboard_feed_hn, R.string.onboard_feed_hn_sub, showHn to onToggleHn),
+        Triple(R.string.onboard_feed_trending, R.string.onboard_feed_trending_sub, showTrending to onToggleTrending),
+        Triple(R.string.onboard_feed_new, R.string.onboard_feed_new_sub, showNew to onToggleNew),
+        Triple(R.string.onboard_feed_spikes, R.string.onboard_feed_spikes_sub, showSpikes to onToggleSpikes),
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
-            text = stringResource(R.string.onboard_brief_title),
+            text = stringResource(R.string.onboard_feeds_title),
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
             color = colors.onBackground,
             textAlign = TextAlign.Center,
         )
         Text(
-            text = stringResource(R.string.onboard_brief_body),
-            style = MaterialTheme.typography.bodyLarge,
+            text = stringResource(R.string.onboard_feeds_subtitle),
+            style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            for ((titleRes, subRes, state) in feeds) {
+                val (on, toggle) = state
+                FilterChip(
+                    selected = on,
+                    onClick = toggle,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(
+                                text = stringResource(titleRes),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(subRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (on) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryContainer,
+                        selectedLabelColor = colors.onPrimaryContainer,
+                    ),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun PageDots(count: Int, current: Int) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(count) { i ->
-            val active = i == current
             Box(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
-                    .size(if (active) 10.dp else 8.dp)
+                    .size(if (i == current) 8.dp else 6.dp)
                     .clip(CircleShape)
                     .background(
-                        if (active) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant,
+                        if (i == current) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
                     ),
             )
         }

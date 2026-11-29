@@ -12,6 +12,7 @@ import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.FeedCache
 import app.karmugil.trending.data.FeedClient
 import app.karmugil.trending.data.HttpStatusException
+import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.WorldFeed
 import app.karmugil.trending.data.WorldFeedClient
@@ -226,6 +227,14 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged().drop(1).collect { render() }
         }
         viewModelScope.launch {
+            // If the user hides the current top tab in Settings, jump to the first enabled one.
+            settings.flow
+                .map { s -> listOf(s.showWorld, s.showHn, s.showTrending, s.showNew, s.showSpikes) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { ensureVisibleTab() }
+        }
+        viewModelScope.launch {
             // Current view first, so it draws as soon as possible.
             withContext(Dispatchers.IO) {
                 cache.prune(Slots.ALL_UI)
@@ -285,6 +294,21 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     /** Open the Wikipedia World tab (In the news + Most read). */
     fun selectWorld() {
         selectFeedTab(Source.HN, ghOfficial = false, spikes = false, world = true)
+    }
+
+    /** If the active top tab is hidden in Settings, open the first enabled tab. */
+    fun ensureVisibleTab(s: Settings = settings.value) {
+        val cur = _ui.value
+        if (s.showsFeed(world = cur.world, spikes = cur.spikes, source = cur.source, ghOfficial = cur.ghOfficial)) {
+            return
+        }
+        when {
+            s.showWorld -> selectWorld()
+            s.showHn -> selectFeedTab(Source.HN, ghOfficial = false, spikes = false, world = false)
+            s.showTrending -> selectFeedTab(Source.GH, ghOfficial = true, spikes = false, world = false)
+            s.showNew -> selectFeedTab(Source.GH, ghOfficial = false, spikes = false, world = false)
+            s.showSpikes -> selectSpikes()
+        }
     }
 
     /**
@@ -858,14 +882,51 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         val now = nowSec()
         val s = settings.value
         // Spikes and World are mutually exclusive top tabs; World wins only when spikes is off.
-        val world = s.world && !s.spikes
-        val spikes = s.spikes && !world
+        // Hidden tabs from Settings are skipped so cold start never lands on a disabled feed.
+        var world = s.world && !s.spikes && s.showWorld
+        var spikes = s.spikes && !world && s.showSpikes
+        var source = s.source
+        var ghOfficial = s.ghOfficial
+        if (!s.showsFeed(world = world, spikes = spikes, source = source, ghOfficial = ghOfficial)) {
+            when {
+                s.showWorld -> {
+                    world = true
+                    spikes = false
+                    source = Source.HN
+                    ghOfficial = false
+                }
+                s.showHn -> {
+                    world = false
+                    spikes = false
+                    source = Source.HN
+                    ghOfficial = false
+                }
+                s.showTrending -> {
+                    world = false
+                    spikes = false
+                    source = Source.GH
+                    ghOfficial = true
+                }
+                s.showNew -> {
+                    world = false
+                    spikes = false
+                    source = Source.GH
+                    ghOfficial = false
+                }
+                s.showSpikes -> {
+                    world = false
+                    spikes = true
+                    source = Source.HN
+                    ghOfficial = false
+                }
+            }
+        }
         val hours = if (spikes) normalizeSpikesCreatedWithin(s.hours) else s.hours
         val mode = if (spikes) Mode.RISING else s.mode
-        val official = !spikes && !world && s.source == Source.GH && s.ghOfficial
-        val saved = tabMemory[tabKey(s.source, s.ghOfficial, spikes, world)]
+        val official = !spikes && !world && source == Source.GH && ghOfficial
+        val saved = tabMemory[tabKey(source, ghOfficial, spikes, world)]
         return TrendingUi(
-            source = s.source,
+            source = source,
             mode = mode,
             hours = hours,
             seen = s.seen,
@@ -877,13 +938,13 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             nowSec = now,
             query = "",
             limit = PAGE,
-            ghOfficial = s.ghOfficial,
+            ghOfficial = ghOfficial,
             spikes = spikes,
             world = world,
             worldFeed = null,
             spikesCreatedWithin = if (spikes) hours else saved?.spikesCreatedWithin ?: 24,
             filter = if (spikes || world) Filter.ALL else normalizeTabFilter(official, saved?.filter ?: Filter.ALL),
-            lang = if (!spikes && !world && s.source == Source.GH) saved?.lang.orEmpty() else "",
+            lang = if (!spikes && !world && source == Source.GH) saved?.lang.orEmpty() else "",
             spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES,
             spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL,
         )

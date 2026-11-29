@@ -291,6 +291,59 @@ fun SettingsScreen(
                         onCheckedChange = { checked -> onChange { it.copy(hideSpam = checked) } },
                     )
                     SettingDivider()
+                    Text(
+                        text = "Top tabs",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Text(
+                        text = "HN and GitHub Trending are on by default. Turn others on if you want. At least one stays on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                    )
+                    SettingSwitchItem(
+                        icon = AppIcons.Layers,
+                        title = "World",
+                        subtitle = "Wikipedia in the news and most read",
+                        checked = settings.showWorld,
+                        onCheckedChange = { checked -> onChange { it.copy(showWorld = checked) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchItem(
+                        icon = AppIcons.Tag,
+                        title = "Hacker News",
+                        subtitle = "HN front page and rising posts",
+                        checked = settings.showHn,
+                        onCheckedChange = { checked -> onChange { it.copy(showHn = checked) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchItem(
+                        icon = AppIcons.TrendingUp,
+                        title = "GitHub Trending",
+                        subtitle = "Official GitHub trending repositories",
+                        checked = settings.showTrending,
+                        onCheckedChange = { checked -> onChange { it.copy(showTrending = checked) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchItem(
+                        icon = AppIcons.Code,
+                        title = "New repos",
+                        subtitle = "Freshly created GitHub repositories",
+                        checked = settings.showNew,
+                        onCheckedChange = { checked -> onChange { it.copy(showNew = checked) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchItem(
+                        icon = AppIcons.Bolt,
+                        title = "Spikes",
+                        subtitle = "Merged breakouts across HN and GitHub",
+                        checked = settings.showSpikes,
+                        onCheckedChange = { checked -> onChange { it.copy(showSpikes = checked) } },
+                    )
+                    SettingDivider()
                     SettingSwitchItem(
                         icon = AppIcons.OpenInNew,
                         title = "Open links in the app",
