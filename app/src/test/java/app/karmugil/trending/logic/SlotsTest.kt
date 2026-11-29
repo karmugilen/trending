@@ -53,6 +53,7 @@ class SlotsTest {
                 "ui:hn", "ui:gh:1", "ui:gh:6", "ui:gh:12", "ui:gh:24",
                 "ui:gh:off:1", "ui:gh:off:6", "ui:gh:off:12", "ui:gh:off:24",
                 "ui:world",
+                "ui:trendshift",
             ),
             Slots.ALL_UI,
         )

@@ -336,6 +336,16 @@ fun SettingsScreen(
                     )
                     SettingDivider()
                     SettingSwitchItem(
+                        icon = AppIcons.TrendingUp,
+                        title = "Trendshift",
+                        subtitle = "Monthly repository engagements from trendshift.io",
+                        checked = settings.showTrendshift,
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.TRENDSHIFT, checked) }
+                        },
+                    )
+                    SettingDivider()
+                    SettingSwitchItem(
                         icon = AppIcons.Code,
                         title = "New repos",
                         subtitle = "Freshly created GitHub repositories",

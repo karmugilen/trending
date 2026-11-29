@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
                                     showWorld = result.showWorld,
                                     showHn = result.showHn,
                                     showTrending = result.showTrending,
+                                    showTrendshift = result.showTrendshift,
                                     showNew = result.showNew,
                                     showSpikes = result.showSpikes,
                                 )

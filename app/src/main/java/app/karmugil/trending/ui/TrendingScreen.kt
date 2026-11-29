@@ -585,7 +585,7 @@ private fun TopBar(header: HeaderContent) {
                 IconButton(onClick = { header.buzz(); header.actions.onRadar() }, modifier = Modifier.size(36.dp)) {
                     Icon(AppIcons.Radar, contentDescription = "Radar", tint = colors.primary, modifier = Modifier.size(19.dp))
                 }
-                if (!ui.world) {
+                if (!ui.world && !ui.feedId.isTrendshift) {
                     IconButton(onClick = { header.buzz(); header.onSearch() }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Filled.Search, contentDescription = "Search", tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
                     }
@@ -703,7 +703,7 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
                 }
             }
 
-            if (ui.world) return@Column
+            if (ui.world || ui.feedId.isTrendshift) return@Column
 
             // Row 2: Minimalist horizontal strip for Time, Mode, and Filters
             val periods = when {
@@ -2314,9 +2314,10 @@ private fun modeName(mode: Mode) = when (mode) {
 
 private fun listTitle(ui: TrendingUi): String {
     if (ui.world) return "Around the world"
+    if (ui.feedId.isTrendshift) return "Trendshift engagements"
     if (ui.spikes) return "Recent high spikes"
     if (!ui.spikes && ui.source == Source.GH && ui.ghOfficial) {
-        return "Official Trending Repos"
+        return "Engagement Trending"
     }
     val hn = ui.source == Source.HN
     return when (ui.mode) {
@@ -2327,6 +2328,9 @@ private fun listTitle(ui: TrendingUi): String {
 }
 
 private fun listNote(ui: TrendingUi): String {
+    if (ui.feedId.isTrendshift) {
+        return "Monthly gained stars from trendshift.io · opens on GitHub"
+    }
     if (ui.spikes) {
         val age = "created ≤${ui.spikesCreatedWithin}h"
         val src = when (ui.spikesSource) {
@@ -2339,7 +2343,7 @@ private fun listNote(ui: TrendingUi): String {
     }
     if (ui.source == Source.GH && ui.ghOfficial) {
         val window = lastPhrase(ui.hours, ui)
-        return "GitHub official trending repositories for $window"
+        return "Rising Search + New + HN, ranked by engagement · $window"
     }
     val hn = ui.source == Source.HN
     val window = lastPhrase(ui.hours)
@@ -2374,6 +2378,7 @@ private fun statusLine(ui: TrendingUi): String {
     if (feed == null) return if (ui.trouble != null) "Offline" else "Loading…"
     val count = TrendingCore.fmtCompact(feed.total.toDouble())
     val what = when {
+        ui.feedId.isTrendshift -> if (feed.total == 1L) "engagement" else "engagements"
         ui.spikes -> if (feed.matching == 1) "spike" else "spikes"
         ui.source == Source.HN -> if (feed.total == 1L) "story" else "stories"
         ui.ghOfficial -> "trending repos"

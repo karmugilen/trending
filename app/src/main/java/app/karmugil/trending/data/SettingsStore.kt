@@ -68,6 +68,8 @@ data class Settings(
      * Default false so brand-new installs land on HN (World tab is opt-in).
      */
     val world: Boolean = false,
+    /** Top feed tab was Trendshift when the app last closed. */
+    val trendshift: Boolean = false,
     /** Per-tab time window, list and filters (JSON), restored after a restart. */
     val tabs: String = "",
     /** First-run onboarding finished (or skipped). */
@@ -78,6 +80,8 @@ data class Settings(
     val showHn: Boolean = true,
     /** Show the GitHub Trending top tab. Default on. */
     val showTrending: Boolean = true,
+    /** Show the Trendshift monthly engagements tab. Default on. */
+    val showTrendshift: Boolean = true,
     /** Show the GitHub New Repos top tab. Default off; turn on in Settings. */
     val showNew: Boolean = false,
     /** Show the Spikes top tab. Default off; turn on in Settings. */
@@ -97,6 +101,7 @@ data class Settings(
         showWorld = showWorld,
         showHn = showHn,
         showTrending = showTrending,
+        showTrendshift = showTrendshift,
         showNew = showNew,
         showSpikes = showSpikes,
     )
@@ -105,6 +110,7 @@ data class Settings(
     fun feedId(): FeedId = FeedId.fromPersisted(
         world = world,
         spikes = spikes,
+        trendshift = trendshift,
         source = source,
         ghOfficial = ghOfficial,
     )
@@ -117,6 +123,7 @@ data class Settings(
         showWorld = v.showWorld,
         showHn = v.showHn,
         showTrending = v.showTrending,
+        showTrendshift = v.showTrendshift,
         showNew = v.showNew,
         showSpikes = v.showSpikes,
     )
@@ -130,8 +137,9 @@ data class Settings(
 
     /** Persist which top tab is active without five parallel boolean branches. */
     fun withFeedId(id: FeedId, hours: Int = this.hours, mode: Mode = this.mode): Settings = when (id) {
-        FeedId.WORLD -> copy(world = true, spikes = false)
-        FeedId.SPIKES -> copy(hours = hours, mode = Mode.RISING, spikes = true, world = false)
+        FeedId.WORLD -> copy(world = true, spikes = false, trendshift = false)
+        FeedId.TRENDSHIFT -> copy(trendshift = true, spikes = false, world = false)
+        FeedId.SPIKES -> copy(hours = hours, mode = Mode.RISING, spikes = true, world = false, trendshift = false)
         FeedId.HN -> copy(
             source = Source.HN,
             ghOfficial = false,
@@ -139,6 +147,7 @@ data class Settings(
             mode = mode,
             spikes = false,
             world = false,
+            trendshift = false,
         )
         FeedId.GH_TRENDING -> copy(
             source = Source.GH,
@@ -147,6 +156,7 @@ data class Settings(
             mode = mode,
             spikes = false,
             world = false,
+            trendshift = false,
         )
         FeedId.GH_NEW -> copy(
             source = Source.GH,
@@ -155,6 +165,7 @@ data class Settings(
             mode = mode,
             spikes = false,
             world = false,
+            trendshift = false,
         )
     }
 }
@@ -217,6 +228,7 @@ class SettingsStore private constructor(context: Context) {
             spikes = prefs.getBoolean("spikes", false),
             // New installs land on HN (World/New/Spikes tabs default hidden).
             world = if (!prefs.contains(KEY_SCHEMA)) false else prefs.getBoolean("world", false),
+            trendshift = prefs.getBoolean("trendshift", false),
             tabs = prefs.getString("tabs", "").orEmpty(),
             // Brand-new installs see onboarding. Upgrades that already had a schema
             // skip it so existing users are not forced through the welcome flow.
@@ -225,10 +237,11 @@ class SettingsStore private constructor(context: Context) {
                 prefs.contains(KEY_SCHEMA) -> true
                 else -> false
             },
-            // Defaults: HN + GitHub Trending on; World / New / Spikes off until chosen.
+            // Defaults: HN + Trending + Shift on; World / New / Spikes off until chosen.
             showWorld = prefs.getBoolean("showWorld", false),
             showHn = prefs.getBoolean("showHn", true),
             showTrending = prefs.getBoolean("showTrending", true),
+            showTrendshift = prefs.getBoolean("showTrendshift", true),
             showNew = prefs.getBoolean("showNew", false),
             showSpikes = prefs.getBoolean("showSpikes", false),
         ),
@@ -263,6 +276,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("ghOfficial", s.ghOfficial)
             .putBoolean("spikes", s.spikes)
             .putBoolean("world", s.world)
+            .putBoolean("trendshift", s.trendshift)
             .putString("tabs", s.tabs)
             .putBoolean("onboarded", s.onboarded)
             .remove("dailyBrief")
@@ -271,6 +285,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("showWorld", s.showWorld)
             .putBoolean("showHn", s.showHn)
             .putBoolean("showTrending", s.showTrending)
+            .putBoolean("showTrendshift", s.showTrendshift)
             .putBoolean("showNew", s.showNew)
             .putBoolean("showSpikes", s.showSpikes)
             .remove("ghEngagement")

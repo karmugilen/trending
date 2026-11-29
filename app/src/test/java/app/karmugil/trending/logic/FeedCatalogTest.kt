@@ -11,6 +11,7 @@ class FeedCatalogTest {
         assertEquals("world", FeedId.WORLD.tabKey)
         assertEquals("hn", FeedId.HN.tabKey)
         assertEquals("gh:trending", FeedId.GH_TRENDING.tabKey)
+        assertEquals("trendshift", FeedId.TRENDSHIFT.tabKey)
         assertEquals("gh:new", FeedId.GH_NEW.tabKey)
         assertEquals("spikes", FeedId.SPIKES.tabKey)
     }
@@ -25,10 +26,26 @@ class FeedCatalogTest {
             FeedId.SPIKES,
             FeedId.fromPersisted(world = false, spikes = true, source = Source.GH, ghOfficial = true),
         )
-        // World + spikes: spikes wins (matches prior Settings restore when both were set).
+        // Spikes wins over Trendshift / World.
         assertEquals(
             FeedId.SPIKES,
-            FeedId.fromPersisted(world = true, spikes = true, source = Source.HN, ghOfficial = false),
+            FeedId.fromPersisted(
+                world = true,
+                spikes = true,
+                trendshift = true,
+                source = Source.HN,
+                ghOfficial = false,
+            ),
+        )
+        assertEquals(
+            FeedId.TRENDSHIFT,
+            FeedId.fromPersisted(
+                world = false,
+                spikes = false,
+                trendshift = true,
+                source = Source.HN,
+                ghOfficial = false,
+            ),
         )
         assertEquals(
             FeedId.HN,
@@ -47,12 +64,14 @@ class FeedCatalogTest {
     @Test
     fun refreshPathsAndSlotMapping() {
         assertEquals(FeedRefresh.WORLD, FeedId.WORLD.refresh)
+        assertEquals(FeedRefresh.TRENDSHIFT, FeedId.TRENDSHIFT.refresh)
         assertEquals(FeedRefresh.SPIKES, FeedId.SPIKES.refresh)
         assertEquals(FeedRefresh.SLOT, FeedId.HN.refresh)
         assertEquals(FeedRefresh.SLOT, FeedId.GH_TRENDING.refresh)
         assertEquals(FeedRefresh.SLOT, FeedId.GH_NEW.refresh)
 
         assertEquals(null, FeedId.WORLD.slotSource)
+        assertEquals(null, FeedId.TRENDSHIFT.slotSource)
         assertEquals(null, FeedId.SPIKES.slotSource)
         assertEquals(Source.HN, FeedId.HN.slotSource)
         assertEquals(Source.GH, FeedId.GH_TRENDING.slotSource)
@@ -60,6 +79,7 @@ class FeedCatalogTest {
         assertTrue(FeedId.GH_TRENDING.slotOfficial)
         assertFalse(FeedId.GH_NEW.slotOfficial)
         assertFalse(FeedId.HN.slotOfficial)
+        assertFalse(FeedId.TRENDSHIFT.slotOfficial)
     }
 
     @Test
@@ -68,15 +88,20 @@ class FeedCatalogTest {
         assertFalse(defaults.isVisible(FeedId.WORLD))
         assertTrue(defaults.isVisible(FeedId.HN))
         assertTrue(defaults.isVisible(FeedId.GH_TRENDING))
+        assertTrue(defaults.isVisible(FeedId.TRENDSHIFT))
         assertFalse(defaults.isVisible(FeedId.GH_NEW))
         assertFalse(defaults.isVisible(FeedId.SPIKES))
-        assertEquals(listOf(FeedId.HN, FeedId.GH_TRENDING), FeedCatalog.visible(defaults))
+        assertEquals(
+            listOf(FeedId.HN, FeedId.GH_TRENDING, FeedId.TRENDSHIFT),
+            FeedCatalog.visible(defaults),
+        )
         assertEquals(FeedId.HN, FeedCatalog.firstVisible(defaults))
 
         val none = FeedVisibility(
             showWorld = false,
             showHn = false,
             showTrending = false,
+            showTrendshift = false,
             showNew = false,
             showSpikes = false,
         )
@@ -91,6 +116,7 @@ class FeedCatalogTest {
             showWorld = true,
             showHn = false,
             showTrending = false,
+            showTrendshift = false,
             showNew = false,
             showSpikes = true,
         )
@@ -108,7 +134,7 @@ class FeedCatalogTest {
         assertTrue(v.showNew)
         assertTrue(v.showHn)
         assertEquals(
-            listOf(FeedId.WORLD, FeedId.HN, FeedId.GH_TRENDING, FeedId.GH_NEW),
+            listOf(FeedId.WORLD, FeedId.HN, FeedId.GH_TRENDING, FeedId.TRENDSHIFT, FeedId.GH_NEW),
             FeedCatalog.visible(v),
         )
     }
@@ -116,7 +142,14 @@ class FeedCatalogTest {
     @Test
     fun chipOrderIsStable() {
         assertEquals(
-            listOf(FeedId.WORLD, FeedId.HN, FeedId.GH_TRENDING, FeedId.GH_NEW, FeedId.SPIKES),
+            listOf(
+                FeedId.WORLD,
+                FeedId.HN,
+                FeedId.GH_TRENDING,
+                FeedId.TRENDSHIFT,
+                FeedId.GH_NEW,
+                FeedId.SPIKES,
+            ),
             FeedCatalog.ORDER,
         )
         assertEquals(FeedCatalog.ORDER, FeedId.entries.toList())

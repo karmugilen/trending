@@ -68,6 +68,7 @@ data class OnboardingResult(
     val showWorld: Boolean = false,
     val showHn: Boolean = true,
     val showTrending: Boolean = true,
+    val showTrendshift: Boolean = true,
     val showNew: Boolean = false,
     val showSpikes: Boolean = false,
 )
@@ -82,10 +83,11 @@ fun OnboardingScreen(
 ) {
     var step by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    // Defaults: HN + GitHub Trending on; others off until chosen.
+    // Defaults: HN + Trending + Shift on; others off until chosen.
     var showWorld by remember { mutableStateOf(false) }
     var showHn by remember { mutableStateOf(true) }
     var showTrending by remember { mutableStateOf(true) }
+    var showTrendshift by remember { mutableStateOf(true) }
     var showNew by remember { mutableStateOf(false) }
     var showSpikes by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -95,6 +97,7 @@ fun OnboardingScreen(
             showWorld = showWorld,
             showHn = showHn,
             showTrending = showTrending,
+            showTrendshift = showTrendshift,
             showNew = showNew,
             showSpikes = showSpikes,
         ).withAtLeastOne()
@@ -104,6 +107,7 @@ fun OnboardingScreen(
                 showWorld = v.showWorld,
                 showHn = v.showHn,
                 showTrending = v.showTrending,
+                showTrendshift = v.showTrendshift,
                 showNew = v.showNew,
                 showSpikes = v.showSpikes,
             ),
@@ -150,11 +154,13 @@ fun OnboardingScreen(
                     showWorld = showWorld,
                     showHn = showHn,
                     showTrending = showTrending,
+                    showTrendshift = showTrendshift,
                     showNew = showNew,
                     showSpikes = showSpikes,
                     onToggleWorld = { showWorld = !showWorld },
                     onToggleHn = { showHn = !showHn },
                     onToggleTrending = { showTrending = !showTrending },
+                    onToggleTrendshift = { showTrendshift = !showTrendshift },
                     onToggleNew = { showNew = !showNew },
                     onToggleSpikes = { showSpikes = !showSpikes },
                 )
@@ -345,11 +351,13 @@ private fun FeedsStep(
     showWorld: Boolean,
     showHn: Boolean,
     showTrending: Boolean,
+    showTrendshift: Boolean,
     showNew: Boolean,
     showSpikes: Boolean,
     onToggleWorld: () -> Unit,
     onToggleHn: () -> Unit,
     onToggleTrending: () -> Unit,
+    onToggleTrendshift: () -> Unit,
     onToggleNew: () -> Unit,
     onToggleSpikes: () -> Unit,
 ) {
@@ -358,6 +366,7 @@ private fun FeedsStep(
         Triple(R.string.onboard_feed_world, R.string.onboard_feed_world_sub, showWorld to onToggleWorld),
         Triple(R.string.onboard_feed_hn, R.string.onboard_feed_hn_sub, showHn to onToggleHn),
         Triple(R.string.onboard_feed_trending, R.string.onboard_feed_trending_sub, showTrending to onToggleTrending),
+        Triple(R.string.onboard_feed_trendshift, R.string.onboard_feed_trendshift_sub, showTrendshift to onToggleTrendshift),
         Triple(R.string.onboard_feed_new, R.string.onboard_feed_new_sub, showNew to onToggleNew),
         Triple(R.string.onboard_feed_spikes, R.string.onboard_feed_spikes_sub, showSpikes to onToggleSpikes),
     )
