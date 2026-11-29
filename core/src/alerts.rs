@@ -84,9 +84,21 @@ pub fn decide(rows: &[(Source, Story)], cfg: &AlertConfig, mut state: AlertState
         if !wanted || state.sent.contains_key(&story.id) || !looked.insert(story.id.as_str()) {
             continue;
         }
-        let sig = signals::read(story, *source, now, &interests, cfg.sensitivity);
+        let mut sig = signals::read(story, *source, now, &interests, cfg.sensitivity);
         if sig.flags & signals::FLAG_SPAM != 0 {
             continue;
+        }
+        // Prefer recent velocity from snapshots when available (same as Rising feed).
+        let samples = crate::store::get_history(&story.id);
+        if signals::has_recent_velocity(&samples, now, signals::VELOCITY_WINDOW_SECS) {
+            let vel = signals::kinetic_velocity(&samples, now, signals::VELOCITY_WINDOW_SECS);
+            sig.heat = vel;
+            let age = age_hours(story.t, now);
+            if signals::breaking_bar(*source, cfg.sensitivity).clears(story.score, vel, age) {
+                sig.flags |= signals::FLAG_RISING;
+            } else {
+                sig.flags &= !signals::FLAG_RISING;
+            }
         }
         let age = age_hours(story.t, now);
         let clears = |bar: Bar| bar.clears(story.score, sig.heat, age);

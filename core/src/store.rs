@@ -4,6 +4,7 @@
 //! can keep them on disk and start instantly, even offline.
 
 use std::collections::HashMap;
+use std::cell::Cell;
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,8 @@ pub fn import_history(json: &str) -> bool {
 /// Parse one page and keep it under `slot`. With `append`, the page joins the
 /// rows already there (same origin only), and the first page's total stays.
 pub fn ingest(slot: &str, source: Source, origin: i64, now: i64, body: &str, append: bool) -> Result<Chunk, String> {
+    #[cfg(test)]
+    let _gate = TestGate::enter();
     let parsed = match source {
         Source::Hn => parse_hn(body),
         Source::Gh => parse_gh(body),
@@ -174,9 +177,69 @@ pub fn import(slot: &str, json: &str) -> bool {
     true
 }
 
+/// Serialize tests that touch the process-wide STORE/HISTORY maps.
+#[cfg(test)]
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static GATE_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Re-entrant (same-thread) gate so `with_exclusive` can call `ingest`/`clear`.
+#[cfg(test)]
+struct TestGate(Option<MutexGuard<'static, ()>>);
+
+#[cfg(test)]
+impl TestGate {
+    fn enter() -> Self {
+        GATE_DEPTH.with(|depth| {
+            let d = depth.get();
+            if d > 0 {
+                depth.set(d + 1);
+                return Self(None);
+            }
+            let guard = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            depth.set(1);
+            Self(Some(guard))
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestGate {
+    fn drop(&mut self) {
+        GATE_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+/// Run `f` with exclusive access to STORE/HISTORY (clears before and after).
+#[cfg(test)]
+pub fn with_exclusive<R>(f: impl FnOnce() -> R) -> R {
+    let _gate = TestGate::enter();
+    store().clear();
+    HISTORY.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let out = f();
+    store().clear();
+    HISTORY.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    out
+}
+
 #[cfg(test)]
 pub fn clear() {
+    let _gate = TestGate::enter();
     store().clear();
+    HISTORY.lock().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
+/// Record history for tests without going through ingest.
+/// Prefer calling from inside [with_exclusive].
+#[cfg(test)]
+pub fn record_history_for_test(id: &str, samples: Vec<crate::signals::MetricSample>) {
+    let mut guard = HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+    guard.insert(id.to_string(), samples);
 }
 
 #[cfg(test)]

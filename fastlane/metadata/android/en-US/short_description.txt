@@ -1,1 +1,1 @@
-A fast developer radar for Hacker News and GitHub trending breakout repos.
+What's happening in the world and in tech today. Calm, fast, no ads.

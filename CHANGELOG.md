@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity
+  (points/stars gained ~last hour) when history exists, falling back to lifetime heat;
+  WatchWorker and feed refresh upsert samples (≈14-day prune); growth charts keep preferring
+  real snapshot sparks over estimates when ChartMethod allows.
+- Android: World feed tab (first) shows Wikipedia “In the news” and “Most read” with view
+  growth sparks, offline cache, pull-to-refresh, and CC BY-SA attribution. New installs land
+  on World; returning users keep their last remembered tab.
+- Android: first-run onboarding (welcome → interests → feeds); upgrades skip it.
+- Android: Settings → Feed & Reading can hide World / HN / Trending / New / Spikes (at least one
+  stays on). Defaults: HN + GitHub Trending on; World / New / Spikes off. Onboarding asks which
+  feeds to keep with the same defaults.
+- Android: plain-language “why it’s trending” line on unread story cards (from score, age, flags).
+- Android: daily brief notification removed (Radar “since last looked” remains).
+- Android: remember the top feed tab (HN / Trending / New / Spikes) across app restarts.
+- Android: each tab's time window (1h / 6h / 12h / 24h, Today / This Week / This Month, Spikes
+  ≤6h / ≤12h / ≤24h), list, filter, language and Spikes source/view are also remembered across restarts.
+- Android: Radar stays a manual toolbar entry (no auto-open on launch). Radar screen still
+  shows “Since … · N items” when you open it.
+- Android: story long-press sheet can add/remove a topic keyword to local interests
+  (“More / less like this”).
+
+### Changes
+- Android: new Settings → Charts section. Graph style picks Bars + line, Line, or Off; Chart data
+  picks Real + estimated (default) or Real history only. Growth charts are taller (48dp) and kept
+  on by default.
+- Android: primary feed tabs are scrollable chips so World / HN / Trending / New / Spikes stay
+  readable on narrow phones.
+- Android: the feed starts right under the controls. The Language Breakdown card is now a
+  "Language" dropdown chip (GitHub tabs), and the Trending topics card is a "Topics" chip that
+  opens a chip row on demand. The "Full activity charts" setting and the unused hour-bar
+  filter are removed.
+- Android: Spikes strip keeps Created window chips; Source and Stories/Words move under a
+  “More filters” overflow chip.
+- Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
+
+### Internal
+- Android: ViewModel deepened — `TrendingViewModel` is a thin Compose adapter over
+  `session/FeedSession` (download, cache, prefetch, tab memory, Source-seam render),
+  `session/RadarSession` (briefing load, catch-up, last-looked clocks),
+  `session/InterestEdits` (more/less like this), and `session/SeenMarks` (seen/unseen/clear).
+  Unit tests cover the new module interfaces (`SeenMarksTest`, `InterestEditsTest`,
+  `RadarSessionTest`, `TabMemoryTest`); ViewModel ~266 LOC (was ~1014).
+- Android: Source seam deepened — `logic/FeedCatalog.kt` holds feed identity (`FeedId`),
+  visibility (`FeedVisibility`), tab keys, and refresh paths so World / HN / Trending / New /
+  Spikes are adapters at one module. ViewModel + Screen select by `FeedId` instead of
+  `ui.world` / `ui.spikes` boolean overlays; a sixth feed is one new `FeedId` (+ adapter), not
+  five new `show*` branches (`FeedCatalogTest`).
+- Android: growth-chart maths moved out of the feed screen into `logic/Growth.kt`, and every
+  cache slot key (`ui:*`, `watch:*`) now comes from `logic/Slots.kt`; both have JUnit tests
+  (`GrowthTest`, `SlotsTest`, 21 tests).
+- Android: Radar-home offer and interest-keyword helpers in `logic/BriefingHome.kt` and
+  `logic/InterestKeyword.kt` with JUnit coverage.
+- Core: Spikes merge, ranking, cross-source dedupe and Spikes Words now live in `core/src/spikes.rs`
+  (covered by `cargo test`) instead of the ViewModel; the Breakout widget and New Repos name
+  dedupe use the same core code. Spikes Words now ignore Hacker News author names and GitHub
+  repo owners, and repo links are matched case-insensitively.
+
 ## 1.5.2 (versionCode 9)
 
 **Heads-up:** releases are now signed with a private release key instead of the public

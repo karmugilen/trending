@@ -4,4 +4,86 @@
     <string name="breakout_widget_title">Breakouts</string>
     <string name="breakout_widget_description">Top breakout stories and repos from Trending</string>
     <string name="breakout_widget_empty">No breakouts yet — open the app to refresh</string>
+    <string name="about_tagline">What\'s happening in the world and in tech, in one calm feed. No account, no ads, no tracking.</string>
+    <string name="about_rate">Rate on Google Play</string>
+    <string name="about_share">Share the app</string>
+    <string name="about_share_text">I use Trending to keep up with world news and tech: https://play.google.com/store/apps/details?id=%1$s</string>
+    <string name="about_feedback">Send feedback or report a problem</string>
+    <string name="about_feedback_url" translatable="false">https://github.com/karmugilen/trending/issues</string>
+    <string name="about_privacy">Privacy policy</string>
+    <string name="about_privacy_url" translatable="false">https://karmugilen.github.io/trending/privacy.html</string>
+    <string name="about_licenses">Source code and licences (MIT)</string>
+    <string name="about_source_url" translatable="false">https://github.com/karmugilen/trending</string>
+    <string name="about_credits">Data: Wikipedia (CC BY-SA), Hacker News, GitHub. Trending is not affiliated with any of them.</string>
+
+    <!-- Onboarding (prefix onboard_) -->
+    <string name="onboard_skip">Skip</string>
+    <string name="onboard_next">Next</string>
+    <string name="onboard_back">Back</string>
+    <string name="onboard_done">Get started</string>
+    <string name="onboard_welcome_title">Welcome to Trending</string>
+    <string name="onboard_welcome_tagline">See what\'s trending around the world and in tech, in one calm feed.</string>
+    <string name="onboard_benefit_1">World news and tech in one place</string>
+    <string name="onboard_benefit_2">A calm feed — no ads, no account</string>
+    <string name="onboard_benefit_3">Pick the feeds you care about</string>
+    <string name="onboard_interests_title">Pick your interests</string>
+    <string name="onboard_interests_subtitle">We\'ll highlight matching stories in For you. You can change these anytime in Settings.</string>
+    <string name="onboard_feeds_title">Which feeds do you want?</string>
+    <string name="onboard_feeds_subtitle">Hacker News and GitHub Trending start on. Turn on World, New, or Spikes if you want them. Change anytime in Settings → Feed &amp; Reading.</string>
+    <string name="onboard_feed_world">World</string>
+    <string name="onboard_feed_world_sub">Wikipedia news &amp; most read</string>
+    <string name="onboard_feed_hn">Hacker News</string>
+    <string name="onboard_feed_hn_sub">HN front page &amp; rising</string>
+    <string name="onboard_feed_trending">GitHub Trending</string>
+    <string name="onboard_feed_trending_sub">Official trending repos</string>
+    <string name="onboard_feed_new">New repos</string>
+    <string name="onboard_feed_new_sub">Freshly created GitHub projects</string>
+    <string name="onboard_feed_spikes">Spikes</string>
+    <string name="onboard_feed_spikes_sub">Breakouts across HN &amp; GitHub</string>
+    <string name="onboard_chip_world_news">World news</string>
+    <string name="onboard_chip_ai">AI</string>
+    <string name="onboard_chip_science">Science</string>
+    <string name="onboard_chip_programming">Programming</string>
+    <string name="onboard_chip_open_source">Open source</string>
+    <string name="onboard_chip_security">Security</string>
+    <string name="onboard_chip_startups">Startups</string>
+    <string name="onboard_chip_gadgets">Gadgets</string>
+    <string name="onboard_chip_linux">Linux</string>
+    <string name="onboard_chip_gaming">Gaming</string>
+    <string name="onboard_chip_privacy">Privacy</string>
+    <string name="onboard_chip_space">Space</string>
+
+    <!-- World tab (prefix world_) -->
+    <string name="world_in_the_news">In the news</string>
+    <string name="world_in_the_news_note">Headlines from Wikipedia</string>
+    <string name="world_most_read">Most read</string>
+    <string name="world_most_read_note">What people looked up yesterday</string>
+    <string name="world_news_badge">In the news</string>
+    <string name="world_views">%1$s views</string>
+    <string name="world_rising">Rising</string>
+    <string name="world_attribution">Source: Wikipedia (CC BY-SA)</string>
+    <string name="world_empty_title">Nothing from Wikipedia yet</string>
+    <string name="world_empty_body">Pull to refresh, or try again when you are online.</string>
+
+    <!-- Why-it's-trending captions (prefix ui_why_) -->
+    <string name="ui_why_points">Up %1$s points in %2$s</string>
+    <string name="ui_why_new_stars">%1$s stars in its first %2$s</string>
+    <string name="ui_why_period_stars_today">+%1$s stars today</string>
+    <string name="ui_why_period_stars_week">+%1$s stars this week</string>
+    <string name="ui_why_period_stars_month">+%1$s stars this month</string>
+    <string name="ui_why_total_stars">%1$s stars in total</string>
+    <string name="ui_why_comments">%1$d comments</string>
+    <string name="ui_why_comment">1 comment</string>
+    <string name="ui_why_affects_you">Affects %1$s, which you use</string>
+    <string name="ui_why_security">Security issue%1$s</string>
+    <string name="ui_why_security_tag">: %1$s</string>
+    <string name="ui_why_interest">Matches your interest “%1$s”</string>
+    <string name="ui_why_both_sites">Talked about on Hacker News and GitHub</string>
+    <string name="ui_why_span_minutes">%1$d minutes</string>
+    <string name="ui_why_span_minute">1 minute</string>
+    <string name="ui_why_span_hours">%1$d hours</string>
+    <string name="ui_why_span_hour">1 hour</string>
+    <string name="ui_why_span_days">%1$d days</string>
+    <string name="ui_why_span_day">1 day</string>
+    <string name="ui_why_joiner"> · </string>
 </resources>

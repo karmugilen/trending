@@ -9,7 +9,7 @@ use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use crate::alerts::{self, AlertConfig};
 use crate::{
     error_json, feed_for_slot, slot_feed_json, fmt_ago, fmt_bar_label, fmt_compact, gh_url, github_stamp, hn_url,
-    mode_from, signals, source_from, store, trouble_message, window_json, FeedOptions, discussions_json, hn_discuss_url,
+    mode_from, signals, source_from, spikes, store, trouble_message, window_json, FeedOptions, discussions_json, hn_discuss_url,
 };
 
 fn java_string(env: &mut JNIEnv, value: &JString) -> String {
@@ -31,7 +31,7 @@ fn strings(json: &str) -> Vec<String> {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_windowJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_windowJson(
     mut env: JNIEnv,
     _class: JClass,
     now_sec: jlong,
@@ -41,7 +41,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_windowJso
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_stamp(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_stamp(
     mut env: JNIEnv,
     _class: JClass,
     origin_sec: jlong,
@@ -50,7 +50,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_stamp(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_compact(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_compact(
     mut env: JNIEnv,
     _class: JClass,
     n: jdouble,
@@ -59,7 +59,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_compact(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_ago(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_ago(
     mut env: JNIEnv,
     _class: JClass,
     t: jlong,
@@ -69,7 +69,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_ago(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_barLabel(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_barLabel(
     mut env: JNIEnv,
     _class: JClass,
     epoch_sec: jlong,
@@ -80,7 +80,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_barLabel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_troubleText(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_troubleText(
     mut env: JNIEnv,
     _class: JClass,
     source: jint,
@@ -91,7 +91,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_troubleTe
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_hnUrlNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_hnUrlNative(
     mut env: JNIEnv,
     _class: JClass,
     origin_sec: jlong,
@@ -101,7 +101,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_hnUrlNati
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_ghUrlNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_ghUrlNative(
     mut env: JNIEnv,
     _class: JClass,
     kind: jint,
@@ -113,7 +113,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_ghUrlNati
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_ingestJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_ingestJson(
     mut env: JNIEnv,
     _class: JClass,
     slot: JString,
@@ -173,7 +173,7 @@ impl Default for OptsIn {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_feedJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_feedJson(
     mut env: JNIEnv,
     _class: JClass,
     slot: JString,
@@ -183,8 +183,17 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_feedJson(
     opts: JString,
 ) -> jstring {
     let slot = java_string(&mut env, &slot);
-    let raw: OptsIn = serde_json::from_str(&java_string(&mut env, &opts)).unwrap_or_default();
-    let opts = FeedOptions {
+    let opts = feed_options(&java_string(&mut env, &opts));
+    let json = match feed_for_slot(&slot, mode_from(mode), hours, now_sec, &opts) {
+        Some(slot_feed) => slot_feed_json(&slot_feed),
+        None => serde_json::json!({ "ok": false, "missing": true }).to_string(),
+    };
+    answer(&mut env, json)
+}
+
+fn feed_options(json: &str) -> FeedOptions {
+    let raw: OptsIn = serde_json::from_str(json).unwrap_or_default();
+    FeedOptions {
         hide_spam: raw.hide_spam,
         interests: signals::interests(&raw.interests),
         sensitivity: raw.sensitivity,
@@ -196,8 +205,50 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_feedJson(
         only: raw.only,
         seen: raw.seen.into_iter().collect(),
         unread_only: raw.unread_only,
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct InputIn {
+    slots: Vec<String>,
+    hours: i32,
+}
+
+impl From<InputIn> for spikes::Input {
+    fn from(raw: InputIn) -> Self {
+        spikes::Input { slots: raw.slots, hours: raw.hours }
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SpikesIn {
+    hn: InputIn,
+    trending: InputIn,
+    new_repos: InputIn,
+    created_within: i32,
+    family: String,
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_spikesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    request: JString,
+    now_sec: jlong,
+    opts: JString,
+) -> jstring {
+    let raw: SpikesIn = serde_json::from_str(&java_string(&mut env, &request)).unwrap_or_default();
+    let opts = feed_options(&java_string(&mut env, &opts));
+    let request = spikes::Request {
+        hn: raw.hn.into(),
+        trending: raw.trending.into(),
+        new_repos: raw.new_repos.into(),
+        created_within: raw.created_within,
+        family: spikes::Family::from_key(&raw.family),
     };
-    let json = match feed_for_slot(&slot, mode_from(mode), hours, now_sec, &opts) {
+    let json = match spikes::spikes_feed(&request, now_sec, &opts) {
         Some(slot_feed) => slot_feed_json(&slot_feed),
         None => serde_json::json!({ "ok": false, "missing": true }).to_string(),
     };
@@ -205,7 +256,23 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_feedJson(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_slotInfoJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_breakoutsJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    inputs: JString,
+    now_sec: jlong,
+    opts: JString,
+    max: jint,
+) -> jstring {
+    let raw: Vec<InputIn> = serde_json::from_str(&java_string(&mut env, &inputs)).unwrap_or_default();
+    let inputs: Vec<spikes::Input> = raw.into_iter().map(Into::into).collect();
+    let opts = feed_options(&java_string(&mut env, &opts));
+    let rows = spikes::breakouts(&inputs, now_sec, &opts, max.max(0) as usize);
+    answer(&mut env, serde_json::json!({ "ok": true, "stories": rows }).to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_slotInfoJson(
     mut env: JNIEnv,
     _class: JClass,
     slot: JString,
@@ -220,7 +287,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_slotInfoJ
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_exportSlot(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_exportSlot(
     mut env: JNIEnv,
     _class: JClass,
     slot: JString,
@@ -233,7 +300,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_exportSlo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_importSlot(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_importSlot(
     mut env: JNIEnv,
     _class: JClass,
     slot: JString,
@@ -245,7 +312,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_importSlo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_alertsJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_alertsJson(
     mut env: JNIEnv,
     _class: JClass,
     slots: JString,
@@ -261,7 +328,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_alertsJso
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_discussUrlNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_discussUrlNative(
     mut env: JNIEnv,
     _class: JClass,
     link: JString,
@@ -271,7 +338,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_discussUr
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_discussionsJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_discussionsJson(
     mut env: JNIEnv,
     _class: JClass,
     body: JString,
@@ -283,7 +350,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_discussio
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_parseStackJson(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_parseStackJson(
     mut env: JNIEnv,
     _class: JClass,
     raw_content: JString,
@@ -295,7 +362,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_parseStac
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_briefingNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_briefingNative(
     mut env: JNIEnv,
     _class: JClass,
     since_sec: jlong,
@@ -323,7 +390,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_briefingN
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_exportHistoryNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_exportHistoryNative(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -331,7 +398,7 @@ pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_exportHis
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_omalauncher_trending_core_TrendingCore_importHistoryNative(
+pub extern "system" fn Java_app_karmugil_trending_core_TrendingCore_importHistoryNative(
     mut env: JNIEnv,
     _class: JClass,
     json: JString,

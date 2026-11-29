@@ -1,9 +1,20 @@
-Trending is a lightweight, zero-tracking, privacy-first personal developer radar.
+Trending shows what's happening right now, around the world and in tech, in one calm, fast feed. No account, no ads, no tracking.
 
-Features:
-• Instant Hacker News & GitHub breakout radar.
-• Velocity metrics and frequency equalizer visualization.
-• Emerging topic detection with lift analysis.
-• Multi-ABI high performance native Rust engine paired with Jetpack Compose.
-• Offline caching and privacy-first local operation (no external account or tracking).
-• Security and vulnerability indicators.
+WHAT YOU GET
+• World: today's top news and the articles everyone is reading, from Wikipedia.
+• Tech: the stories and open-source projects rising fastest on Hacker News and GitHub.
+• Hot now: one list of the biggest movers from every source, so you never miss the big story.
+• "Why it's trending": every card tells you in plain words why it's there, like "Up 120 points in 2 hours".
+• For you: pick your interests once and see the stories that matter to you first.
+
+MADE FOR A DAILY CHECK-IN
+• Daily brief: one notification a day with the top 5 stories, at the time you choose.
+• Optional alerts when something you follow suddenly takes off.
+• Save stories to read later, share them in one tap.
+• Home-screen widget with the biggest stories.
+• Works offline with the last feed you loaded.
+
+PRIVATE BY DESIGN
+Trending collects no personal data. Everything you save stays on your phone. The app talks only to the public Wikipedia, Hacker News and GitHub services.
+
+Open source (MIT). Trending is not affiliated with Wikipedia, Hacker News, Y Combinator or GitHub.

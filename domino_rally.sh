@@ -146,7 +146,8 @@ success_mark "All backend and frontend web integration tests passed!"
 step_header "3" "🁤" "Rust Core Kinetics, Stack Matching & Unit Tests"
 
 info_mark "Compiling Rust core and executing native test harness..."
-cargo test --manifest-path core/Cargo.toml || fail_mark "cargo test in core failed"
+# STORE/HISTORY are process-wide; keep Rust tests single-threaded.
+cargo test --manifest-path core/Cargo.toml -- --test-threads=1 || fail_mark "cargo test in core failed"
 success_mark "47/47 Rust core tests passed! (Snapshots, Velocity, Stack Profile & Briefing)"
 
 # ------------------------------------------------------------------------------
@@ -208,7 +209,7 @@ echo -e "${BOLD}${GREEN}========================================================
 echo -e "\n${BOLD}Package Details:${RESET}"
 echo -e "  • ${BOLD}APK Path:${RESET}       ${CYAN}$TARGET_APK${RESET}"
 echo -e "  • ${BOLD}Version:${RESET}        ${VERSION} (versionCode ${VERSION_CODE})"
-echo -e "  • ${BOLD}Package ID:${RESET}     app.omalauncher.trending"
+echo -e "  • ${BOLD}Package ID:${RESET}     app.karmugil.trending"
 echo -e "  • ${BOLD}Size:${RESET}           $APK_SIZE"
 echo -e "  • ${BOLD}Signature:${RESET}      v2 signed with your release key"
 

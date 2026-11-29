@@ -259,6 +259,11 @@ pub struct MetricSample {
     pub extra: f64,
 }
 
+/// Default window for "recent velocity": points/stars gained over about an hour.
+pub const VELOCITY_WINDOW_SECS: i64 = 3600;
+/// Need at least this much wall time between samples before trusting velocity.
+const VELOCITY_MIN_SPAN_SECS: i64 = 300;
+
 pub fn kinetic_velocity(samples: &[MetricSample], now: i64, window_secs: i64) -> f64 {
     if samples.is_empty() {
         return 0.0;
@@ -276,10 +281,33 @@ pub fn kinetic_velocity(samples: &[MetricSample], now: i64, window_secs: i64) ->
     }
 }
 
+/// True when there are enough recent snapshots to prefer velocity over lifetime heat.
+pub fn has_recent_velocity(samples: &[MetricSample], now: i64, window_secs: i64) -> bool {
+    if samples.len() < 2 {
+        return false;
+    }
+    let cutoff = now - window_secs;
+    let oldest = samples.iter().filter(|s| s.t >= cutoff).min_by_key(|s| s.t);
+    let newest = samples.iter().max_by_key(|s| s.t);
+    match (oldest, newest) {
+        (Some(o), Some(n)) => n.t > o.t && (n.t - o.t) >= VELOCITY_MIN_SPAN_SECS,
+        _ => false,
+    }
+}
+
+/// Recent velocity when snapshots cover the window; otherwise lifetime [heat].
+pub fn ranking_heat(lifetime_heat: f64, samples: &[MetricSample], now: i64) -> f64 {
+    if has_recent_velocity(samples, now, VELOCITY_WINDOW_SECS) {
+        kinetic_velocity(samples, now, VELOCITY_WINDOW_SECS)
+    } else {
+        lifetime_heat
+    }
+}
+
 pub fn is_accelerating(samples: &[MetricSample], now: i64) -> bool {
-    let recent_vel = kinetic_velocity(samples, now, 3600);
-    let prior_samples: Vec<MetricSample> = samples.iter().filter(|s| s.t < now - 3600).cloned().collect();
-    let prior_vel = kinetic_velocity(&prior_samples, now - 3600, 3600);
+    let recent_vel = kinetic_velocity(samples, now, VELOCITY_WINDOW_SECS);
+    let prior_samples: Vec<MetricSample> = samples.iter().filter(|s| s.t < now - VELOCITY_WINDOW_SECS).cloned().collect();
+    let prior_vel = kinetic_velocity(&prior_samples, now - VELOCITY_WINDOW_SECS, VELOCITY_WINDOW_SECS);
     recent_vel >= 15.0 && (recent_vel >= prior_vel * 1.3 || prior_vel == 0.0)
 }
 
@@ -684,5 +712,12 @@ mod tests {
         assert_eq!(3, spark.chars().count());
         assert_eq!(vec![10.0, 50.0, 120.0], spark_scores_for_samples(&samples, 3));
         assert!(is_accelerating(&samples, 4600));
+        assert!(has_recent_velocity(&samples, 4600, 3600));
+        assert_eq!(vel, ranking_heat(999.0, &samples, 4600));
+        assert_eq!(12.0, ranking_heat(12.0, &[], 4600));
+        assert_eq!(
+            12.0,
+            ranking_heat(12.0, &[MetricSample { t: 4600, score: 5.0, extra: 0.0 }], 4600)
+        );
     }
 }

@@ -49,8 +49,8 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 SAVED_FILE = DATA_DIR / "saved.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
-APP_VERSION = "1.5.2"  # keep in sync with app/build.gradle.kts versionName
-USER_AGENT = f"omalauncher-trending/{APP_VERSION}"
+APP_VERSION = "2.0.0"  # keep in sync with app/build.gradle.kts versionName
+USER_AGENT = f"trending-app/{APP_VERSION}"
 
 SERVER_START_TIME = int(time.time())
 

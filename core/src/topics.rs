@@ -169,7 +169,7 @@ pub fn has_topic(pre: &Pre, topic: &str) -> bool {
 }
 
 /// "agents" counts as "agent". Short words and "ss" endings stay as they are.
-fn stem(term: &str) -> &str {
+pub(crate) fn stem(term: &str) -> &str {
     if term.len() > 3 && term.ends_with('s') && !term.ends_with("ss") {
         &term[..term.len() - 1]
     } else {
@@ -222,7 +222,7 @@ fn split_camel(name: &str) -> String {
     out
 }
 
-fn topic_word(word: &str) -> bool {
+pub(crate) fn topic_word(word: &str) -> bool {
     let chars = word.chars().count();
     if chars > 24 || word.bytes().all(|b| b.is_ascii_digit()) {
         return false;

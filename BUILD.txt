@@ -1,5 +1,7 @@
 Trending
-Package: app.omalauncher.trending
+Package id (Play/install): app.omalauncher.trending
+Kotlin/R namespace: app.karmugil.trending
+Version: 2.0.0 (versionCode 10)
 
 Signing
 - Release builds are signed only with your own release key, read from env vars
