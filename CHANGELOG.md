@@ -39,6 +39,11 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
+- Android: Source seam deepened — `logic/FeedCatalog.kt` holds feed identity (`FeedId`),
+  visibility (`FeedVisibility`), tab keys, and refresh paths so World / HN / Trending / New /
+  Spikes are adapters at one module. ViewModel + Screen select by `FeedId` instead of
+  `ui.world` / `ui.spikes` boolean overlays; a sixth feed is one new `FeedId` (+ adapter), not
+  five new `show*` branches (`FeedCatalogTest`).
 - Android: growth-chart maths moved out of the feed screen into `logic/Growth.kt`, and every
   cache slot key (`ui:*`, `watch:*`) now comes from `logic/Slots.kt`; both have JUnit tests
   (`GrowthTest`, `SlotsTest`, 21 tests).

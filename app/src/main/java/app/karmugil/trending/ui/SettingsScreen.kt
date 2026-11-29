@@ -88,6 +88,7 @@ import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.ThemeMode
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
+import app.karmugil.trending.logic.FeedId
 
 private val SectionCardShape = RoundedCornerShape(20.dp)
 
@@ -309,7 +310,9 @@ fun SettingsScreen(
                         title = "World",
                         subtitle = "Wikipedia in the news and most read",
                         checked = settings.showWorld,
-                        onCheckedChange = { checked -> onChange { it.copy(showWorld = checked) } },
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.WORLD, checked) }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchItem(
@@ -317,7 +320,9 @@ fun SettingsScreen(
                         title = "Hacker News",
                         subtitle = "HN front page and rising posts",
                         checked = settings.showHn,
-                        onCheckedChange = { checked -> onChange { it.copy(showHn = checked) } },
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.HN, checked) }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchItem(
@@ -325,7 +330,9 @@ fun SettingsScreen(
                         title = "GitHub Trending",
                         subtitle = "Official GitHub trending repositories",
                         checked = settings.showTrending,
-                        onCheckedChange = { checked -> onChange { it.copy(showTrending = checked) } },
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.GH_TRENDING, checked) }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchItem(
@@ -333,7 +340,9 @@ fun SettingsScreen(
                         title = "New repos",
                         subtitle = "Freshly created GitHub repositories",
                         checked = settings.showNew,
-                        onCheckedChange = { checked -> onChange { it.copy(showNew = checked) } },
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.GH_NEW, checked) }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchItem(
@@ -341,7 +350,9 @@ fun SettingsScreen(
                         title = "Spikes",
                         subtitle = "Merged breakouts across HN and GitHub",
                         checked = settings.showSpikes,
-                        onCheckedChange = { checked -> onChange { it.copy(showSpikes = checked) } },
+                        onCheckedChange = { checked ->
+                            onChange { it.withFeedVisible(FeedId.SPIKES, checked) }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchItem(

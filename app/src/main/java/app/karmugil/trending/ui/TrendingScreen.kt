@@ -173,6 +173,9 @@ import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Feed
+import app.karmugil.trending.logic.FeedCatalog
+import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.GrowthSeries
 import app.karmugil.trending.logic.growthSeries
 import app.karmugil.trending.logic.Filter
@@ -216,13 +219,8 @@ class TrendingActions(
     val onClearNarrowing: () -> Unit,
     val onRadar: () -> Unit,
     val onGhOfficial: (Boolean) -> Unit = {},
-    /** Switch Hacker News / Trending / New Repos in one step, keeping each tab's selections. */
-    val onFeedTab: (Source, Boolean) -> Unit = { source, official ->
-        onSource(source)
-        if (source == Source.GH) onGhOfficial(official)
-    },
-    /** Open the merged Recent High Spikes tab. */
-    val onSpikes: () -> Unit = {},
+    /** Switch top tab by [FeedId] at the Source seam. */
+    val onFeed: (FeedId) -> Unit = {},
     /** Spikes tab: stories vs trending words. */
     val onSpikesView: (SpikesView) -> Unit = {},
     /** Pick a trending word: filter spikes stories by it. */
@@ -231,8 +229,6 @@ class TrendingActions(
     val onSpikesCreatedWithin: (Int) -> Unit = {},
     /** Spikes: All / HN / Trending / New. */
     val onSpikesSource: (SpikesSource) -> Unit = {},
-    /** Open the Wikipedia World tab. */
-    val onWorld: () -> Unit = {},
     /** Returns true when the story is now saved. */
     val onToggleSaved: (Story) -> Boolean,
     val onSaved: () -> Unit,
@@ -255,12 +251,8 @@ fun TrendingScreen(
     saved: Set<String>,
     hasInterests: Boolean,
     interests: List<String> = emptyList(),
-    /** Which top tabs Settings allows (World / HN / Trending / New / Spikes). */
-    showWorld: Boolean = false,
-    showHn: Boolean = true,
-    showTrending: Boolean = true,
-    showNew: Boolean = false,
-    showSpikes: Boolean = false,
+    /** Which top tabs Settings allows — Source seam visibility. */
+    feedVisibility: FeedVisibility = FeedVisibility(),
     actions: TrendingActions,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -336,11 +328,7 @@ fun TrendingScreen(
             showTopics = showTopics,
             onToggleTopics = { showTopics = !showTopics },
             hasInterests = hasInterests,
-            showWorld = showWorld,
-            showHn = showHn,
-            showTrending = showTrending,
-            showNew = showNew,
-            showSpikes = showSpikes,
+            feedVisibility = feedVisibility,
             buzz = buzz,
             actions = actions,
             onSearch = { searching = true },
@@ -361,7 +349,7 @@ fun TrendingScreen(
     }
 
     // A new source, list or window starts at the top of its list.
-    LaunchedEffect(ui.source, ui.mode, ui.hours, ui.spikes, ui.spikesView, ui.world) {
+    LaunchedEffect(ui.feedId, ui.mode, ui.hours, ui.spikesView) {
         if (listState.firstVisibleItemIndex > 3) listState.scrollToItem(0)
     }
 
@@ -411,11 +399,7 @@ private class HeaderContent(
     val showTopics: Boolean,
     val onToggleTopics: () -> Unit,
     val hasInterests: Boolean,
-    val showWorld: Boolean = true,
-    val showHn: Boolean = true,
-    val showTrending: Boolean = true,
-    val showNew: Boolean = true,
-    val showSpikes: Boolean = true,
+    val feedVisibility: FeedVisibility = FeedVisibility(),
     val buzz: () -> Unit,
     val actions: TrendingActions,
     val onSearch: () -> Unit,
@@ -675,9 +659,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClose: () -> U
 private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
     val ui = header.ui
     val colors = MaterialTheme.colorScheme
-    val isOfficial = !ui.world && !ui.spikes && ui.source == Source.GH && ui.ghOfficial
-    val isGhNew = !ui.world && !ui.spikes && ui.source == Source.GH && !ui.ghOfficial
-    val isHn = !ui.world && !ui.spikes && ui.source == Source.HN
+    val isOfficial = ui.feedId == FeedId.GH_TRENDING
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -689,8 +671,7 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
             Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Row 1: Primary feed tabs. Scrollable chips stay tappable on narrow phones
-            // (five SegmentedButtons were too tight and clipped labels).
+            // Row 1: Primary feed tabs from FeedCatalog (one adapter identity each).
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -698,45 +679,17 @@ private fun Controls(header: HeaderContent, modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val tabs = buildList {
-                    if (header.showWorld) add(
-                        Triple("World", ui.world) {
-                            header.buzz()
-                            header.actions.onWorld()
-                        },
-                    )
-                    if (header.showHn) add(
-                        Triple("HN", isHn) {
-                            header.buzz()
-                            header.actions.onFeedTab(Source.HN, false)
-                        },
-                    )
-                    if (header.showTrending) add(
-                        Triple("Trending", isOfficial) {
-                            header.buzz()
-                            header.actions.onFeedTab(Source.GH, true)
-                        },
-                    )
-                    if (header.showNew) add(
-                        Triple("New", isGhNew) {
-                            header.buzz()
-                            header.actions.onFeedTab(Source.GH, false)
-                        },
-                    )
-                    if (header.showSpikes) add(
-                        Triple("Spikes", ui.spikes) {
-                            header.buzz()
-                            header.actions.onSpikes()
-                        },
-                    )
-                }
-                for ((label, selected, onClick) in tabs) {
+                for (id in FeedCatalog.visible(header.feedVisibility)) {
+                    val selected = ui.feedId == id
                     FilterChip(
                         selected = selected,
-                        onClick = onClick,
+                        onClick = {
+                            header.buzz()
+                            header.actions.onFeed(id)
+                        },
                         label = {
                             Text(
-                                label,
+                                id.chipLabel,
                                 maxLines = 1,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

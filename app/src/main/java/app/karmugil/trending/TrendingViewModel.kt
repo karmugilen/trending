@@ -18,6 +18,9 @@ import app.karmugil.trending.data.WorldFeed
 import app.karmugil.trending.data.WorldFeedClient
 import app.karmugil.trending.logic.BucketWindow
 import app.karmugil.trending.logic.Feed
+import app.karmugil.trending.logic.FeedCatalog
+import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.FeedRefresh
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
@@ -50,7 +53,8 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 data class TrendingUi(
-    val source: Source,
+    /** Primary on-screen feed identity at the Source seam ([FeedCatalog]). */
+    val feedId: FeedId,
     val mode: Mode,
     val hours: Int,
     val seen: List<String>,
@@ -69,9 +73,6 @@ data class TrendingUi(
     val topic: String = "",
     /** GitHub language chip in use, or empty. */
     val lang: String = "",
-    val ghOfficial: Boolean = false,
-    /** Merged HN + Trending + New Repos, ranked by recent spike strength. */
-    val spikes: Boolean = false,
     /** On Spikes: story list vs trending/repeated words. */
     val spikesView: SpikesView = SpikesView.STORIES,
     /** Ranked words with up/down moves for the Spikes Words board. */
@@ -80,11 +81,15 @@ data class TrendingUi(
     val spikesCreatedWithin: Int = 24,
     /** Spikes only: All / HN / Trending / New. */
     val spikesSource: SpikesSource = SpikesSource.ALL,
-    /** Wikipedia World tab (In the news + Most read). */
-    val world: Boolean = false,
-    /** Cached World feed when [world] is on; independent of Rust slots. */
+    /** Cached World feed when [feedId] is World; independent of Rust slots. */
     val worldFeed: WorldFeed? = null,
 ) {
+    /** Derived from [feedId] for Screen locality (avoid parallel boolean overlays). */
+    val world: Boolean get() = feedId.isWorld
+    val spikes: Boolean get() = feedId.isSpikes
+    val source: Source get() = feedId.slotSource ?: Source.HN
+    val ghOfficial: Boolean get() = feedId.slotOfficial
+
     /** Anything beyond the plain list is narrowing it. */
     val narrowed: Boolean get() = filter != Filter.ALL || topic.isNotEmpty() || lang.isNotEmpty()
 }
@@ -229,7 +234,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // If the user hides the current top tab in Settings, jump to the first enabled one.
             settings.flow
-                .map { s -> listOf(s.showWorld, s.showHn, s.showTrending, s.showNew, s.showSpikes) }
+                .map { s -> s.feedVisibility().flagList() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { ensureVisibleTab() }
@@ -239,16 +244,17 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 cache.prune(Slots.ALL_UI)
                 cache.restoreHistory()
-                if (_ui.value.world) {
+                if (_ui.value.feedId.refresh == FeedRefresh.WORLD) {
                     restoreWorldCache()
                 } else {
-                    cache.restore(Slots.key(_ui.value.source, _ui.value.hours, _ui.value.ghOfficial))
+                    val cur = _ui.value
+                    cache.restore(Slots.key(cur.source, cur.hours, cur.ghOfficial))
                 }
             }
             render(loading = needsNetwork(FRESH_SEC))
             withContext(Dispatchers.IO) {
                 Slots.ALL_UI.filter { it != Slots.WORLD }.forEach { cache.restore(it) }
-                if (!_ui.value.world) restoreWorldCache()
+                if (_ui.value.feedId.refresh != FeedRefresh.WORLD) restoreWorldCache()
             }
             render()
             if (needsNetwork(FRESH_SEC)) refresh() else prefetch()
@@ -283,52 +289,37 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectSource(source: Source) {
-        selectFeedTab(source, source == Source.GH && _ui.value.ghOfficial)
+        val id = when (source) {
+            Source.HN -> FeedId.HN
+            Source.GH -> if (_ui.value.ghOfficial) FeedId.GH_TRENDING else FeedId.GH_NEW
+        }
+        selectFeed(id)
     }
 
     /** Open the Spikes tab: all three feeds merged, ranked by recent spike. */
-    fun selectSpikes() {
-        selectFeedTab(Source.HN, ghOfficial = false, spikes = true, world = false)
-    }
+    fun selectSpikes() = selectFeed(FeedId.SPIKES)
 
     /** Open the Wikipedia World tab (In the news + Most read). */
-    fun selectWorld() {
-        selectFeedTab(Source.HN, ghOfficial = false, spikes = false, world = true)
-    }
+    fun selectWorld() = selectFeed(FeedId.WORLD)
 
     /** If the active top tab is hidden in Settings, open the first enabled tab. */
     fun ensureVisibleTab(s: Settings = settings.value) {
         val cur = _ui.value
-        if (s.showsFeed(world = cur.world, spikes = cur.spikes, source = cur.source, ghOfficial = cur.ghOfficial)) {
-            return
-        }
-        when {
-            s.showWorld -> selectWorld()
-            s.showHn -> selectFeedTab(Source.HN, ghOfficial = false, spikes = false, world = false)
-            s.showTrending -> selectFeedTab(Source.GH, ghOfficial = true, spikes = false, world = false)
-            s.showNew -> selectFeedTab(Source.GH, ghOfficial = false, spikes = false, world = false)
-            s.showSpikes -> selectSpikes()
-        }
+        val next = FeedCatalog.resolveOrFallback(cur.feedId, s.feedVisibility())
+        if (next == cur.feedId) return
+        selectFeed(next)
     }
 
     /**
-     * Switch the top feed tab (World / Hacker News / Trending / New Repos / Spikes).
+     * Switch the top feed tab by [FeedId] at the Source seam.
      * Remembers hours, mode, filters, topic, and language for each tab
      * and restores them when you come back.
      */
-    fun selectFeedTab(
-        source: Source,
-        ghOfficial: Boolean,
-        spikes: Boolean = false,
-        world: Boolean = false,
-    ) {
-        val official = !spikes && !world && source == Source.GH && ghOfficial
+    fun selectFeed(feedId: FeedId) {
         val cur = _ui.value
-        val fromKey = tabKey(cur.source, cur.ghOfficial, cur.spikes, cur.world)
-        val toKey = tabKey(source, official, spikes, world)
-        if (fromKey == toKey) return
+        if (cur.feedId == feedId) return
 
-        tabMemory[fromKey] = TabMemory(
+        tabMemory[cur.feedId.tabKey] = TabMemory(
             hours = cur.hours,
             mode = cur.mode,
             filter = cur.filter,
@@ -340,7 +331,10 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         )
         saveTabs()
 
-        val saved = tabMemory[toKey]
+        val saved = tabMemory[feedId.tabKey]
+        val spikes = feedId.isSpikes
+        val world = feedId.isWorld
+        val official = feedId.slotOfficial
         val spikesCreatedWithin = if (spikes) {
             normalizeSpikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
         } else {
@@ -362,31 +356,13 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             else -> normalizeTabFilter(official, saved?.filter ?: cur.filter)
         }
         val topic = if (world) "" else saved?.topic.orEmpty()
-        val lang = if (!spikes && !world && source == Source.GH) saved?.lang.orEmpty() else ""
+        val lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else ""
         val spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES
         val spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL
 
-        when {
-            world -> settings.update { it.copy(world = true, spikes = false) }
-            spikes -> settings.update {
-                it.copy(hours = hours, mode = Mode.RISING, spikes = true, world = false)
-            }
-            else -> settings.update {
-                it.copy(
-                    source = source,
-                    ghOfficial = official,
-                    hours = hours,
-                    mode = mode,
-                    spikes = false,
-                    world = false,
-                )
-            }
-        }
+        settings.update { it.withFeedId(feedId, hours = hours, mode = mode) }
         _ui.value = cur.copy(
-            source = if (spikes || world) cur.source else source,
-            ghOfficial = if (spikes || world) cur.ghOfficial else official,
-            spikes = spikes,
-            world = world,
+            feedId = feedId,
             hours = hours,
             mode = mode,
             filter = filter,
@@ -401,6 +377,18 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             query = if (world) "" else cur.query,
         )
         switched()
+    }
+
+    /**
+     * Switch Hacker News / Trending / New Repos (slot feeds). Prefer [selectFeed].
+     */
+    fun selectFeedTab(source: Source, ghOfficial: Boolean) {
+        val id = when {
+            source == Source.HN -> FeedId.HN
+            ghOfficial -> FeedId.GH_TRENDING
+            else -> FeedId.GH_NEW
+        }
+        selectFeed(id)
     }
 
     fun selectSpikesView(view: SpikesView) {
@@ -464,7 +452,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectGhOfficial(official: Boolean) {
-        selectFeedTab(Source.GH, official)
+        selectFeed(if (official) FeedId.GH_TRENDING else FeedId.GH_NEW)
     }
 
     fun setQuery(query: String) {
@@ -550,13 +538,16 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refresh(force: Boolean) {
         val cur = _ui.value
-        if (cur.world) {
-            refreshWorld(force)
-            return
-        }
-        if (cur.spikes) {
-            refreshSpikes(force)
-            return
+        when (cur.feedId.refresh) {
+            FeedRefresh.WORLD -> {
+                refreshWorld(force)
+                return
+            }
+            FeedRefresh.SPIKES -> {
+                refreshSpikes(force)
+                return
+            }
+            FeedRefresh.SLOT -> Unit
         }
         val source = cur.source
         val hours = cur.hours
@@ -754,15 +745,15 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun needsNetwork(maxAgeSec: Long): Boolean {
         val cur = _ui.value
-        if (cur.world) {
-            val feed = cur.worldFeed ?: return true
-            return nowSec() - feed.fetched > maxAgeSec
-        }
-        if (cur.spikes) {
-            return Slots.spikes(cur.spikesCreatedWithin).fetches
+        return when (cur.feedId.refresh) {
+            FeedRefresh.WORLD -> {
+                val feed = cur.worldFeed ?: return true
+                nowSec() - feed.fetched > maxAgeSec
+            }
+            FeedRefresh.SPIKES -> Slots.spikes(cur.spikesCreatedWithin).fetches
                 .any { slotNeedsNetwork(it.source, it.hours, maxAgeSec, official = it.official) }
+            FeedRefresh.SLOT -> slotNeedsNetwork(cur.source, cur.hours, maxAgeSec, official = cur.ghOfficial)
         }
-        return slotNeedsNetwork(cur.source, cur.hours, maxAgeSec, official = cur.ghOfficial)
     }
 
     /** True when the slot is missing, from an older window, or older than [maxAgeSec]. */
@@ -812,13 +803,18 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             seen = cur.seen,
             unreadOnly = cur.filter == Filter.UNREAD,
         )
-        val feed = when {
-            cur.world -> null
-            cur.spikes -> spikesFeed(cur, now, options)
-            else -> TrendingCore.feed(Slots.key(cur.source, cur.hours, cur.ghOfficial), cur.mode, cur.hours, now, options)
-                ?: previewFor(cur, now, options)
+        val feed = when (cur.feedId.refresh) {
+            FeedRefresh.WORLD -> null
+            FeedRefresh.SPIKES -> spikesFeed(cur, now, options)
+            FeedRefresh.SLOT -> TrendingCore.feed(
+                Slots.key(cur.source, cur.hours, cur.ghOfficial),
+                cur.mode,
+                cur.hours,
+                now,
+                options,
+            ) ?: previewFor(cur, now, options)
         }
-        val wordTrends = if (cur.spikes) {
+        val wordTrends = if (cur.feedId.isSpikes) {
             rankSpikesWords(feed?.topics.orEmpty())
         } else {
             lastSpikesWordOrder = emptyList()
@@ -833,7 +829,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             feed = feed,
             spikesWordTrends = wordTrends,
         )
-        if (!cur.world) loadBriefing()
+        if (cur.feedId.refresh != FeedRefresh.WORLD) loadBriefing()
     }
 
     /** Compare current topic order to the last snapshot and attach up/down moves. */
@@ -881,52 +877,22 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     private fun initial(): TrendingUi {
         val now = nowSec()
         val s = settings.value
-        // Spikes and World are mutually exclusive top tabs; World wins only when spikes is off.
-        // Hidden tabs from Settings are skipped so cold start never lands on a disabled feed.
-        var world = s.world && !s.spikes && s.showWorld
-        var spikes = s.spikes && !world && s.showSpikes
-        var source = s.source
-        var ghOfficial = s.ghOfficial
-        if (!s.showsFeed(world = world, spikes = spikes, source = source, ghOfficial = ghOfficial)) {
-            when {
-                s.showWorld -> {
-                    world = true
-                    spikes = false
-                    source = Source.HN
-                    ghOfficial = false
-                }
-                s.showHn -> {
-                    world = false
-                    spikes = false
-                    source = Source.HN
-                    ghOfficial = false
-                }
-                s.showTrending -> {
-                    world = false
-                    spikes = false
-                    source = Source.GH
-                    ghOfficial = true
-                }
-                s.showNew -> {
-                    world = false
-                    spikes = false
-                    source = Source.GH
-                    ghOfficial = false
-                }
-                s.showSpikes -> {
-                    world = false
-                    spikes = true
-                    source = Source.HN
-                    ghOfficial = false
-                }
-            }
-        }
+        // Resolve remembered tab through the Source seam; skip hidden tabs on cold start.
+        val preferred = FeedId.fromPersisted(
+            world = s.world && !s.spikes,
+            spikes = s.spikes,
+            source = s.source,
+            ghOfficial = s.ghOfficial,
+        )
+        val feedId = FeedCatalog.resolveOrFallback(preferred, s.feedVisibility())
+        val spikes = feedId.isSpikes
+        val world = feedId.isWorld
         val hours = if (spikes) normalizeSpikesCreatedWithin(s.hours) else s.hours
         val mode = if (spikes) Mode.RISING else s.mode
-        val official = !spikes && !world && source == Source.GH && ghOfficial
-        val saved = tabMemory[tabKey(source, ghOfficial, spikes, world)]
+        val official = feedId.slotOfficial
+        val saved = tabMemory[feedId.tabKey]
         return TrendingUi(
-            source = source,
+            feedId = feedId,
             mode = mode,
             hours = hours,
             seen = s.seen,
@@ -938,13 +904,10 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             nowSec = now,
             query = "",
             limit = PAGE,
-            ghOfficial = ghOfficial,
-            spikes = spikes,
-            world = world,
             worldFeed = null,
             spikesCreatedWithin = if (spikes) hours else saved?.spikesCreatedWithin ?: 24,
             filter = if (spikes || world) Filter.ALL else normalizeTabFilter(official, saved?.filter ?: Filter.ALL),
-            lang = if (!spikes && !world && source == Source.GH) saved?.lang.orEmpty() else "",
+            lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else "",
             spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES,
             spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL,
         )
@@ -959,7 +922,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rememberCurrentTab() {
         val cur = _ui.value
-        tabMemory[tabKey(cur.source, cur.ghOfficial, cur.spikes, cur.world)] = TabMemory(
+        tabMemory[cur.feedId.tabKey] = TabMemory(
             hours = cur.hours,
             mode = cur.mode,
             filter = cur.filter,
@@ -985,19 +948,6 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         const val HN_MAX_EXTRA_PAGES = 3
         const val PAGE = 30
         const val THREADS_TTL_SEC = 10 * 60L
-
-        fun tabKey(
-            source: Source,
-            ghOfficial: Boolean,
-            spikes: Boolean = false,
-            world: Boolean = false,
-        ): String = when {
-            world -> "world"
-            spikes -> "spikes"
-            source == Source.HN -> "hn"
-            ghOfficial -> "gh:trending"
-            else -> "gh:new"
-        }
 
         fun normalizeTabHours(ghOfficial: Boolean, hours: Int): Int {
             val normalized = normalizeHours(hours)

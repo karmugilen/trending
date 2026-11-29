@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import app.karmugil.trending.logic.AlertConfig
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
+import app.karmugil.trending.logic.FeedCatalog
+import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.normalizeHours
@@ -89,24 +92,70 @@ data class Settings(
         gh = notifyGh,
     )
 
-    /** True when the given top tab is enabled in Settings. */
-    fun showsFeed(
-        world: Boolean = false,
-        spikes: Boolean = false,
-        source: Source = Source.HN,
-        ghOfficial: Boolean = false,
-    ): Boolean = when {
-        world -> showWorld
-        spikes -> showSpikes
-        source == Source.HN -> showHn
-        ghOfficial -> showTrending
-        else -> showNew
-    }
+    /** Top-tab visibility clustered at the Source seam ([FeedCatalog]). */
+    fun feedVisibility(): FeedVisibility = FeedCatalog.visibilityOf(
+        showWorld = showWorld,
+        showHn = showHn,
+        showTrending = showTrending,
+        showNew = showNew,
+        showSpikes = showSpikes,
+    )
+
+    /** Last remembered top tab as a [FeedId]. */
+    fun feedId(): FeedId = FeedId.fromPersisted(
+        world = world,
+        spikes = spikes,
+        source = source,
+        ghOfficial = ghOfficial,
+    )
+
+    /** True when [id] is enabled in Settings. */
+    fun showsFeed(id: FeedId): Boolean = feedVisibility().isVisible(id)
+
+    /** Apply a [FeedVisibility] snapshot to the persisted show* flags. */
+    fun withVisibility(v: FeedVisibility): Settings = copy(
+        showWorld = v.showWorld,
+        showHn = v.showHn,
+        showTrending = v.showTrending,
+        showNew = v.showNew,
+        showSpikes = v.showSpikes,
+    )
+
+    /** Toggle one top tab through the Source seam; keeps at least one on. */
+    fun withFeedVisible(id: FeedId, on: Boolean): Settings =
+        withVisibility(feedVisibility().withVisible(id, on).withAtLeastOne())
 
     /** At least one top tab stays on. */
-    fun withAtLeastOneFeed(): Settings {
-        if (showWorld || showHn || showTrending || showNew || showSpikes) return this
-        return copy(showHn = true)
+    fun withAtLeastOneFeed(): Settings = withVisibility(feedVisibility().withAtLeastOne())
+
+    /** Persist which top tab is active without five parallel boolean branches. */
+    fun withFeedId(id: FeedId, hours: Int = this.hours, mode: Mode = this.mode): Settings = when (id) {
+        FeedId.WORLD -> copy(world = true, spikes = false)
+        FeedId.SPIKES -> copy(hours = hours, mode = Mode.RISING, spikes = true, world = false)
+        FeedId.HN -> copy(
+            source = Source.HN,
+            ghOfficial = false,
+            hours = hours,
+            mode = mode,
+            spikes = false,
+            world = false,
+        )
+        FeedId.GH_TRENDING -> copy(
+            source = Source.GH,
+            ghOfficial = true,
+            hours = hours,
+            mode = mode,
+            spikes = false,
+            world = false,
+        )
+        FeedId.GH_NEW -> copy(
+            source = Source.GH,
+            ghOfficial = false,
+            hours = hours,
+            mode = mode,
+            spikes = false,
+            world = false,
+        )
     }
 }
 

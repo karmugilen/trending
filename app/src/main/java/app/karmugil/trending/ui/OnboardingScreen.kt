@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.R
+import app.karmugil.trending.logic.FeedVisibility
 
 private val InterestChips = listOf(
     R.string.onboard_chip_world_news to "world news",
@@ -90,22 +91,21 @@ fun OnboardingScreen(
     val colors = MaterialTheme.colorScheme
 
     fun finish() {
-        var world = showWorld
-        var hn = showHn
-        var trending = showTrending
-        var newRepos = showNew
-        var spikes = showSpikes
-        if (!world && !hn && !trending && !newRepos && !spikes) {
-            hn = true
-        }
+        val v = FeedVisibility(
+            showWorld = showWorld,
+            showHn = showHn,
+            showTrending = showTrending,
+            showNew = showNew,
+            showSpikes = showSpikes,
+        ).withAtLeastOne()
         onFinished(
             OnboardingResult(
                 interests = selected.toList(),
-                showWorld = world,
-                showHn = hn,
-                showTrending = trending,
-                showNew = newRepos,
-                showSpikes = spikes,
+                showWorld = v.showWorld,
+                showHn = v.showHn,
+                showTrending = v.showTrending,
+                showNew = v.showNew,
+                showSpikes = v.showSpikes,
             ),
         )
     }
