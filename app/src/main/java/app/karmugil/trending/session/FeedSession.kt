@@ -350,6 +350,7 @@ class FeedSession(
             only = cur.filter.flags,
             seen = cur.seen,
             unreadOnly = cur.filter == Filter.UNREAD,
+            ghEngagement = s.ghEngagement,
         )
         val feed = when (cur.feedId.refresh) {
             FeedRefresh.WORLD -> null
@@ -541,7 +542,7 @@ class FeedSession(
             }
             // Official Trending may freeze; keep the matching New Repos slot warm so
             // core can fill breakouts from engagement (Trendshift-style) on device.
-            if (official && onScreen()) {
+            if (official && settings.value.ghEngagement && onScreen()) {
                 val newSlot = Slots.key(Source.GH, hours, official = false)
                 if (slotNeedsNetwork(Source.GH, hours, FRESH_SEC, official = false)) {
                     try {

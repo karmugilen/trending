@@ -82,6 +82,11 @@ data class Settings(
     val showNew: Boolean = false,
     /** Show the Spikes top tab. Default off; turn on in Settings. */
     val showSpikes: Boolean = false,
+    /**
+     * Official Trending ranking. True (default) = engagement method (stars gained,
+     * fill when GitHub’s list looks stuck). False = traditional github.com/trending order.
+     */
+    val ghEngagement: Boolean = true,
 ) {
     fun alertConfig(): AlertConfig = AlertConfig(
         breaking = notifyBreaking,
@@ -231,6 +236,7 @@ class SettingsStore private constructor(context: Context) {
             showTrending = prefs.getBoolean("showTrending", true),
             showNew = prefs.getBoolean("showNew", false),
             showSpikes = prefs.getBoolean("showSpikes", false),
+            ghEngagement = prefs.getBoolean("ghEngagement", true),
         ),
     )
 
@@ -273,6 +279,7 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("showTrending", s.showTrending)
             .putBoolean("showNew", s.showNew)
             .putBoolean("showSpikes", s.showSpikes)
+            .putBoolean("ghEngagement", s.ghEngagement)
             .apply()
     }
 

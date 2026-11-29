@@ -358,6 +358,7 @@ mod tests {
                 only: 0,
                 seen: HashSet::new(),
                 unread_only: false,
+                gh_engagement: true,
             };
             let base = crate::feed_for_slot("ui:gh:off:1", crate::Mode::Hot, 1, now, &opts).unwrap();
             assert!(
@@ -376,6 +377,14 @@ mod tests {
                 i1.is_some() && i2.is_some() && i1.unwrap() < i2.unwrap(),
                 "titles={titles:?}"
             );
+
+            // Traditional mode: setting off → raw HTML order, no notice / New fill.
+            let traditional = FeedOptions { gh_engagement: false, ..opts };
+            let raw = crate::feed_for_slot("ui:gh:off:1", crate::Mode::Hot, 1, now, &traditional)
+                .unwrap();
+            assert!(raw.notice.is_none(), "notice={:?}", raw.notice);
+            let raw_titles: Vec<_> = raw.feed.shown.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(raw_titles, vec!["stuck/one", "stuck/two"]);
         });
     }
 }

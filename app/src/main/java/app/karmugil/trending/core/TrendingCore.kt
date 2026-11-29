@@ -58,6 +58,12 @@ data class FeedOptions(
     /** Ids the user has opened. */
     val seen: List<String> = emptyList(),
     val unreadOnly: Boolean = false,
+    /**
+     * When true, official GitHub Trending uses engagement ranking (and fills from
+     * New + HN when the official selection looks stuck). When false, traditional
+     * github.com/trending HTML order.
+     */
+    val ghEngagement: Boolean = true,
 )
 
 /** Slots to try in order (the first one stored wins) and the window to cut from it. */
@@ -164,6 +170,7 @@ class TrendingCore private constructor() {
             .put("only", options.only)
             .put("seen", JSONArray(options.seen))
             .put("unreadOnly", options.unreadOnly)
+            .put("ghEngagement", options.ghEngagement)
             .toString()
 
         fun slotInfo(slot: String): SlotInfo? {

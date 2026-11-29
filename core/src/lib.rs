@@ -133,6 +133,8 @@ pub struct FeedOptions {
     pub seen: HashSet<String>,
     /// List only rows not in [seen].
     pub unread_only: bool,
+    /// Engagement ranking for official GitHub Trending (vs traditional HTML order).
+    pub gh_engagement: bool,
 }
 
 impl Default for FeedOptions {
@@ -149,6 +151,7 @@ impl Default for FeedOptions {
             only: 0,
             seen: HashSet::new(),
             unread_only: false,
+            gh_engagement: true,
         }
     }
 }
@@ -448,7 +451,7 @@ pub fn feed_for_slot(slot: &str, mode: Mode, hours: i32, now: i64, opts: &FeedOp
         )
     })?;
     let (official, slot_feed) = built;
-    if official {
+    if official && opts.gh_engagement {
         Some(gh_momentum::apply_to_official(slot, hours, now, opts, slot_feed))
     } else {
         Some(slot_feed)

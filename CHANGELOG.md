@@ -7,6 +7,8 @@
   freezes), the Trending tab re-ranks by gained engagement (stars today / velocity, forks
   weighted — Trendshift-style) and fills missing breakouts from New Repos + HN→GitHub links
   already on device; soft notice banner explains the adjustment. No third-party middleman.
+  Settings → Feed & Reading → **Engagement ranking** switches between this method (default on)
+  and traditional github.com/trending HTML order.
 - Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity
   (points/stars gained ~last hour) when history exists, falling back to lifetime heat;
   WatchWorker and feed refresh upsert samples (≈14-day prune); growth charts keep preferring
