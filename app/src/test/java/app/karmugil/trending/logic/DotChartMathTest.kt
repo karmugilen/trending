@@ -188,4 +188,53 @@ class DotChartMathTest {
         assertEquals(1, bars[2].litDots)
         assertTrue(collapsedMoversBars(emptyList()).isEmpty())
     }
+
+    @Test
+    fun willShowGrowthChart_matchesRenderRulesSoRepoGainIsNotDuplicated() {
+        val now = 1_700_010_000L
+        val repoWithGain = Story(
+            id = "ts:1:42",
+            title = "org/fast",
+            url = "https://github.com/org/fast",
+            talk = "",
+            score = 5_600.0,
+            extra = 2_900.0,
+            meta = "Rust",
+            blurb = "",
+            t = now - 3_600L,
+        )
+        // Chart visible with estimates on -> returns true (card drops duplicate +2.9k from meta line).
+        assertTrue(
+            willShowGrowthChart(
+                story = repoWithGain,
+                style = ChartStyle.DOTS,
+                allowEstimate = true,
+                nowSec = now,
+                maxListGain = 2_900.0,
+                compact = true,
+            ),
+        )
+        // Chart off -> returns false (card keeps +2.9k in meta line).
+        assertFalse(
+            willShowGrowthChart(
+                story = repoWithGain,
+                style = ChartStyle.OFF,
+                allowEstimate = true,
+                nowSec = now,
+                maxListGain = 2_900.0,
+                compact = true,
+            ),
+        )
+        // Real-only mode with no recorded snapshots -> returns false (card keeps +2.9k in meta line).
+        assertFalse(
+            willShowGrowthChart(
+                story = repoWithGain,
+                style = ChartStyle.DOTS,
+                allowEstimate = false,
+                nowSec = now,
+                maxListGain = 2_900.0,
+                compact = true,
+            ),
+        )
+    }
 }

@@ -80,6 +80,28 @@ fun maxListGainForEstimates(stories: List<Story>): Double {
 }
 
 /**
+ * True when [StoryGrowthSpark] will render a chart (and therefore display `+gain`
+ * beside the chart). Used by repo cards so the gain is not duplicated in the meta line.
+ */
+fun willShowGrowthChart(
+    story: Story,
+    style: ChartStyle,
+    allowEstimate: Boolean,
+    nowSec: Long,
+    maxListGain: Double,
+    compact: Boolean,
+): Boolean {
+    if (style == ChartStyle.OFF) return false
+    val series = growthSeries(story, nowSec, allowEstimate)
+    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return false
+    val rows = if (compact) 7 else 10
+    if (!series.measured && estimateHeightScale(storyDisplayGain(story), maxListGain, rows) <= 0f) {
+        return false
+    }
+    return true
+}
+
+/**
  * Bucket or linearly interpolate [cumulative] / [rates] / [spikeMask] into [cols]
  * columns of [rows] dots each.
  *

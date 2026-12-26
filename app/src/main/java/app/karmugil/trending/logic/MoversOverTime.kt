@@ -334,7 +334,7 @@ private fun realGainCurve(
         val absolute = spaceAcrossWindow(cumulative, windowStart, windowEnd)
         return BuiltCurve(
             absolute = absolute,
-            measured = true,
+            measured = shaped.measured,
             rates = shaped.rates,
             spikes = shaped.spikeMask,
         )

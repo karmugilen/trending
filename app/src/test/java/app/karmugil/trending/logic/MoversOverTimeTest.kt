@@ -533,7 +533,23 @@ class MoversOverTimeTest {
         assertEquals(listOf("ts:1:2", "ts:1:1"), chart.series.map { it.id })
         assertEquals(1_450.0, chart.series[0].delta, 0.5)
         assertEquals(120.0, chart.series[1].delta, 0.5)
-        assertTrue(chart.series.all { it.measured })
+        // Without multi-point snapshots, curve shape is estimated so legend row shows "est.".
+        assertTrue(chart.series.all { !it.measured })
+
+        // Once timed snapshots exist, the line becomes measured and drops "est.".
+        val withSnapshots = buildRealMovers(
+            stories = listOf(smallerTotalHugeGain),
+            samplesById = mapOf(
+                smallerTotalHugeGain.id to samples(
+                    now - 3_600L to 3_050.0,
+                    now to 4_500.0,
+                ),
+            ),
+            nowSec = now,
+            windowSec = 86_400L,
+            deltaMode = true,
+        )
+        assertTrue(withSnapshots.series.single().measured)
     }
 
     @Test

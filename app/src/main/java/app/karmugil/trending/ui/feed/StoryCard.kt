@@ -95,6 +95,7 @@ import app.karmugil.trending.logic.isCriticalStory
 import app.karmugil.trending.logic.repoDescriptionLine
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
+import app.karmugil.trending.logic.willShowGrowthChart
 import app.karmugil.trending.ui.AppIcons
 import app.karmugil.trending.ui.LocalReduceMotion
 import app.karmugil.trending.ui.StoryGrowthSpark
@@ -195,6 +196,21 @@ internal fun StoryCard(
     }
     val barWidth = if (isCritical) 4.dp else 3.dp
     val shape = RoundedCornerShape(14.dp)
+
+    val chartShowsGain = remember(
+        story.id, story.spark, story.sparkline, story.score, story.extra,
+        story.meta, story.heat, story.flags, story.t,
+        chartStyle, chartMethod, ui.nowSec / 60, maxListGain, compact,
+    ) {
+        willShowGrowthChart(
+            story = story,
+            style = chartStyle,
+            allowEstimate = chartMethod.allowEstimate,
+            nowSec = ui.nowSec,
+            maxListGain = maxListGain,
+            compact = compact,
+        )
+    }
 
     val badges = remember(story.flags, story.affectsStack, story.crossSource, story.matched, story.tag, spikeSourceLabel, compact) {
         storyBadges(story = story, compact = compact, spikeSourceLabel = spikeSourceLabel)
@@ -440,6 +456,7 @@ internal fun StoryCard(
                         chartStyle = chartStyle,
                         chartMethod = chartMethod,
                         maxListGain = maxListGain,
+                        chartShowsGain = chartShowsGain,
                         titleMaxLines = cardTitleMaxLines(density.fontScale),
                         onOpenComments = { onOpen(story.talk, story.id) },
                         onLongPress = onLongPress,
@@ -461,6 +478,7 @@ internal fun StoryCard(
                         chartStyle = chartStyle,
                         chartMethod = chartMethod,
                         maxListGain = maxListGain,
+                        chartShowsGain = chartShowsGain,
                         onOpenComments = { onOpen(story.talk, story.id) },
                         onLongPress = onLongPress,
                         onToggleSaved = onToggleSaved,
@@ -489,6 +507,7 @@ private fun CompactCardBody(
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
     maxListGain: Double,
+    chartShowsGain: Boolean,
     titleMaxLines: Int,
     onOpenComments: () -> Unit,
     onLongPress: () -> Unit,
@@ -507,7 +526,7 @@ private fun CompactCardBody(
     }
     val statsText = remember(
         story.t, story.score, story.extra, story.heat,
-        hn, starsGained, ui.nowSec / 60, ui.mode,
+        hn, starsGained, chartShowsGain, ui.nowSec / 60, ui.mode,
     ) {
         buildList {
             if (story.t > 0 && !story.id.startsWith("ts:")) add(shortAge(story.t, ui.nowSec))
@@ -515,9 +534,9 @@ private fun CompactCardBody(
                 add(formatPoints(story.score))
             } else {
                 add("${TrendingCore.fmtCompact(story.score)}★")
-                if (starsGained != null && starsGained >= 1.0) {
+                if (!chartShowsGain && starsGained != null && starsGained >= 1.0) {
                     add("+${TrendingCore.fmtCompact(starsGained)}★")
-                } else if (story.heat >= 1 && story.has(Flags.RISING)) {
+                } else if (!chartShowsGain && story.heat >= 1 && story.has(Flags.RISING)) {
                     add("${TrendingCore.fmtCompact(story.heat)}★/h")
                 }
             }
@@ -637,6 +656,7 @@ private fun ComfortableCardBody(
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
     maxListGain: Double,
+    chartShowsGain: Boolean,
     onOpenComments: () -> Unit,
     onLongPress: () -> Unit,
     onToggleSaved: () -> Unit,
@@ -738,13 +758,13 @@ private fun ComfortableCardBody(
                     onLongPress = onLongPress,
                 )
             } else if (!hn) {
-                if (starsGained != null && starsGained >= 1.0) {
+                if (!chartShowsGain && starsGained != null && starsGained >= 1.0) {
                     StatChip(
                         icon = AppIcons.TrendingUp,
                         text = "+${TrendingCore.fmtCompact(starsGained)}★",
                         tint = if (read) faded else colors.primary,
                     )
-                } else if (story.extra > 0) {
+                } else if (starsGained == null && story.extra > 0) {
                     Text(
                         "${TrendingCore.fmtCompact(story.extra)} ${if (story.extra == 1.0) "fork" else "forks"}",
                         style = MaterialTheme.typography.labelMedium,

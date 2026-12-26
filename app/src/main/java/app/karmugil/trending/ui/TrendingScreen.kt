@@ -186,7 +186,7 @@ fun TrendingScreen(
     var sheetStoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetStoryFallback by remember { mutableStateOf<Story?>(null) }
     var focusStoryId by remember { mutableStateOf<String?>(null) }
-    var moversDeltaMode by rememberSaveable { mutableStateOf(false) }
+    var moversDeltaMode by rememberSaveable { mutableStateOf(true) }
     var moversExpanded by remember(showMovers) { mutableStateOf(showMovers) }
     var lastScrollSignal by rememberSaveable { mutableIntStateOf(scrollToTopSignal) }
 

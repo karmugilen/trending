@@ -277,7 +277,7 @@ internal fun FeedStickyTabs(
     Column(
         modifier
             .fillMaxWidth()
-            .background(colors.background.copy(alpha = 0.96f)),
+            .background(colors.background),
     ) {
         Row(
             Modifier

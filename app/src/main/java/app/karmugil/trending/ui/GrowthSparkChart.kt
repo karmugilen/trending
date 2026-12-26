@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -123,6 +124,7 @@ internal fun StoryGrowthSpark(
             chartHeight = if (compact) 32.dp else 56.dp,
             heightScale = heightScale,
             showTimeLabels = !compact,
+            estimateAccent = color,
             modifier = modifier,
         )
     } else {
@@ -158,11 +160,16 @@ internal fun DetailedDotMatrixChart(
     chartHeight: Dp,
     heightScale: Float,
     showTimeLabels: Boolean,
+    estimateAccent: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val isLight = colors.background.luminance() > 0.5f
     val ramp = remember(isLight) { speedRampColors(isLight) }
+    // Soft, low-saturation themed tint for estimated charts — clearly dimmer than measured ramp.
+    val softEstimateColor = remember(colors.onSurfaceVariant, estimateAccent) {
+        lerp(colors.onSurfaceVariant, estimateAccent, 0.44f)
+    }
     val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
 
@@ -262,14 +269,14 @@ internal fun DetailedDotMatrixChart(
                         }
                         mutedBatch.flush(
                             this,
-                            mutedColor,
-                            { (if (isLight) 0.26f else 0.22f) + 0.26f * it },
+                            softEstimateColor,
+                            { (if (isLight) 0.28f else 0.24f) + 0.28f * it },
                             { dotDiam * (0.74f + 0.16f * it) },
                         )
                         val tip = tipCenter
                         if (tip != null) {
                             drawCircle(
-                                color = mutedColor.copy(alpha = 0.58f),
+                                color = softEstimateColor.copy(alpha = 0.64f),
                                 radius = (dotDiam * 0.66f).coerceAtLeast(1.8.dp.toPx()),
                                 center = tip,
                             )
@@ -329,7 +336,7 @@ internal fun DetailedDotMatrixChart(
             val labelColor = if (series.measured) {
                 ramp[labelColumns.peakSpeed.index]
             } else {
-                mutedColor.copy(alpha = 0.72f)
+                softEstimateColor.copy(alpha = 0.80f)
             }
 
             Column(
@@ -348,7 +355,7 @@ internal fun DetailedDotMatrixChart(
                     Text(
                         text = "est.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = mutedColor.copy(alpha = 0.62f),
+                        color = softEstimateColor.copy(alpha = 0.68f),
                         maxLines = 1,
                     )
                 }
@@ -405,6 +412,7 @@ internal fun GrowthSparkChart(
             chartHeight = if (showTimeLabels) 52.dp else chartHeight,
             heightScale = 1f,
             showTimeLabels = showTimeLabels,
+            estimateAccent = color,
             modifier = modifier,
         )
         return
