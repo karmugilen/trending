@@ -11,6 +11,7 @@ import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.session.SeenMarks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -189,10 +190,11 @@ class SettingsStore private constructor(context: Context) {
 
     fun update(transform: (Settings) -> Settings) {
         synchronized(this) {
-            val next = clean(transform(state.value))
-            if (next == state.value) return
+            val prev = state.value
+            val next = clean(transform(prev))
+            if (next == prev) return
             state.value = next
-            write(next)
+            write(next, writeSeen = next.seen != prev.seen)
         }
     }
 
@@ -252,12 +254,13 @@ class SettingsStore private constructor(context: Context) {
         ),
     )
 
-    private fun write(s: Settings) {
-        prefs.edit()
+    private fun write(s: Settings, writeSeen: Boolean) {
+        val editor = prefs.edit()
             .putString(KEY_SRC, s.source.key)
             .putString(KEY_MODE, s.mode.key)
             .putInt(KEY_WIN, s.hours)
-            .putString(KEY_SEEN, JSONArray(s.seen).toString())
+        if (writeSeen) editor.putString(KEY_SEEN, JSONArray(s.seen).toString())
+        editor
             .putString("theme", s.themeMode.key)
             .putInt("palette", s.palette)
             .putBoolean("dynamic", s.dynamicColor)
@@ -314,7 +317,7 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_SEEN = "seen"
         private const val KEY_SCHEMA = "schema"
         private const val SCHEMA = 2
-        private const val MAX_SEEN = 200
+        private const val MAX_SEEN = SeenMarks.MAX_SEEN
         private const val MAX_INTERESTS = 12
 
         @Volatile private var instance: SettingsStore? = null

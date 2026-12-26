@@ -113,7 +113,7 @@ class TrendingCore private constructor() {
         fun ingest(slot: String, source: Source, originSec: Long, nowSec: Long, body: String, append: Boolean): Chunk {
             val json = JSONObject(ingestJson(slot, source.code, originSec, nowSec, body, append))
             if (!json.optBoolean("ok", false)) {
-                throw CoreException(json.optString("trouble").ifEmpty { troubleMessage(source, null) })
+                throw CoreException(TrendingCoreJson.optText(json, "trouble").ifEmpty { troubleMessage(source, null) })
             }
             return Chunk(json.optInt("count"), json.optLong("oldest"), json.optInt("stored"))
         }
@@ -122,7 +122,7 @@ class TrendingCore private constructor() {
         fun feed(slot: String, mode: Mode, hours: Int, nowSec: Long, options: FeedOptions): Feed? {
             val json = JSONObject(feedJson(slot, mode.code, hours, nowSec, optsJson(options)))
             if (!json.optBoolean("ok", false)) return null
-            return decodeFeed(json)
+            return TrendingCoreJson.decodeFeed(json)
         }
 
         /**
@@ -139,15 +139,14 @@ class TrendingCore private constructor() {
                 .put("family", request.source.name.lowercase())
             val json = JSONObject(spikesJson(req.toString(), nowSec, optsJson(options)))
             if (!json.optBoolean("ok", false)) return null
-            return decodeFeed(json)
+            return TrendingCoreJson.decodeFeed(json)
         }
 
         /** Rows breaking out across [inputs], strongest first, at most [max]. */
         fun breakouts(inputs: List<SpikesInput>, nowSec: Long, options: FeedOptions, max: Int): List<Story> {
             val list = JSONArray(inputs.map(::inputJson))
             val json = JSONObject(breakoutsJson(list.toString(), nowSec, optsJson(options), max))
-            val array = json.optJSONArray("stories") ?: return emptyList()
-            return List(array.length()) { i -> story(array.getJSONObject(i)) }
+            return TrendingCoreJson.decodeStories(json, "stories")
         }
 
         private fun inputJson(input: SpikesInput) = JSONObject()
@@ -190,26 +189,7 @@ class TrendingCore private constructor() {
                 .put("gh", config.gh)
                 .put("max", config.max)
             val json = JSONObject(alertsJson(JSONArray(slots).toString(), cfg.toString(), state.ifEmpty { "{}" }, nowSec))
-            val array = json.optJSONArray("alerts") ?: JSONArray()
-            val alerts = List(array.length()) { i ->
-                val a = array.getJSONObject(i)
-                Alert(
-                    id = a.optString("id"),
-                    kind = AlertKind.from(a.optString("kind")),
-                    source = Source.from(a.optString("source")),
-                    title = a.optString("title"),
-                    url = a.optString("url"),
-                    talk = a.optString("talk"),
-                    score = a.optDouble("score", 0.0),
-                    extra = a.optDouble("extra", 0.0),
-                    heat = a.optDouble("heat", 0.0),
-                    t = a.optLong("t"),
-                    reason = a.optString("reason"),
-                    blurb = a.optString("blurb"),
-                    meta = a.optString("meta"),
-                )
-            }
-            return AlertResult(alerts, json.optString("state", state), json.optInt("suppressed"))
+            return TrendingCoreJson.decodeAlerts(json, state)
         }
 
         /** Hacker News search for threads about [link]. */
@@ -239,24 +219,7 @@ class TrendingCore private constructor() {
                 sensitivity,
             )
             val json = JSONObject(raw)
-            return app.karmugil.trending.logic.Briefing(
-                periodStart = json.optLong("period_start", sinceSec),
-                periodEnd = json.optLong("period_end", nowSec),
-                readTimeMins = json.optInt("read_time_mins", 3),
-                brokeOut = (json.optJSONArray("broke_out") ?: JSONArray()).let { arr ->
-                    List(arr.length()) { story(arr.getJSONObject(it)) }
-                },
-                affectsYou = (json.optJSONArray("affects_you") ?: JSONArray()).let { arr ->
-                    List(arr.length()) { story(arr.getJSONObject(it)) }
-                },
-                crossSource = (json.optJSONArray("cross_source") ?: JSONArray()).let { arr ->
-                    List(arr.length()) { story(arr.getJSONObject(it)) }
-                },
-                forYou = (json.optJSONArray("for_you") ?: JSONArray()).let { arr ->
-                    List(arr.length()) { story(arr.getJSONObject(it)) }
-                },
-                caughtUpCount = json.optInt("caught_up_count", 0),
-            )
+            return TrendingCoreJson.decodeBriefing(json, sinceSec, nowSec)
         }
 
         fun exportHistory(): String = exportHistoryNative()
@@ -266,10 +229,9 @@ class TrendingCore private constructor() {
         fun discussions(body: String, skipId: String): List<Story> {
             val json = JSONObject(discussionsJson(body, skipId))
             if (!json.optBoolean("ok", false)) {
-                throw CoreException(json.optString("trouble").ifEmpty { troubleMessage(Source.HN, null) })
+                throw CoreException(TrendingCoreJson.optText(json, "trouble").ifEmpty { troubleMessage(Source.HN, null) })
             }
-            val array = json.optJSONArray("stories") ?: return emptyList()
-            return List(array.length()) { i -> story(array.getJSONObject(i)) }
+            return TrendingCoreJson.decodeStories(json, "stories")
         }
 
         fun fmtCompact(n: Double): String = compact(n)
@@ -283,69 +245,6 @@ class TrendingCore private constructor() {
 
         fun troubleMessage(source: Source, httpCode: Int?): String =
             troubleText(source.code, httpCode ?: -1)
-
-        private fun decodeFeed(json: JSONObject): Feed {
-            val shownJson = json.optJSONArray("shown")
-            val shown = ArrayList<Story>(shownJson?.length() ?: 0)
-            if (shownJson != null) {
-                for (i in 0 until shownJson.length()) {
-                    val item = shownJson.optJSONObject(i) ?: continue
-                    shown.add(story(item))
-                }
-            }
-            return Feed(
-                hotBars = doubles(json, "hotBars"),
-                newBars = doubles(json, "newBars"),
-                shown = shown,
-                peak = json.optDouble("peak", 1.0),
-                peakHeat = json.optDouble("peakHeat", 1.0),
-                total = json.optLong("total"),
-                fetched = json.optLong("fetched"),
-                stale = json.optBoolean("stale", false),
-                hidden = json.optInt("hidden"),
-                matching = json.optInt("matching", shown.size),
-                derived = json.optBoolean("derived", false),
-                topics = objects(json, "topics") {
-                    Topic(it.optString("word"), it.optInt("count"), it.optDouble("lift", 0.0), it.optBoolean("fresh"))
-                },
-                langs = objects(json, "langs") { Lang(it.optString("name"), it.optInt("count")) },
-                counts = json.optJSONObject("counts")?.let {
-                    Counts(it.optInt("security"), it.optInt("interest"), it.optInt("rising"), it.optInt("unread"))
-                } ?: Counts(),
-                notice = json.optString("notice").takeIf { it.isNotBlank() },
-            )
-        }
-
-        private fun story(item: JSONObject) = Story(
-            id = item.optString("id"),
-            title = item.optString("title"),
-            url = item.optString("url"),
-            talk = item.optString("talk"),
-            score = item.optDouble("score", 0.0),
-            extra = item.optDouble("extra", 0.0),
-            meta = item.optString("meta"),
-            blurb = item.optString("blurb"),
-            t = item.optLong("t"),
-            heat = item.optDouble("heat", 0.0),
-            flags = item.optInt("flags"),
-            tag = item.optString("tag"),
-            matched = item.optString("matched"),
-            domain = item.optString("domain"),
-            sparkline = item.optString("sparkline"),
-            spark = doubles(item, "spark"),
-            affectsStack = item.optString("affects_stack"),
-            crossSource = item.optBoolean("cross_source", false),
-        )
-
-        private fun <T> objects(json: JSONObject, key: String, read: (JSONObject) -> T): List<T> {
-            val array = json.optJSONArray(key) ?: return emptyList()
-            return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(read) }
-        }
-
-        private fun doubles(json: JSONObject, key: String): List<Double> {
-            val array = json.optJSONArray(key) ?: return emptyList()
-            return List(array.length()) { index -> array.optDouble(index, 0.0) }
-        }
 
         @JvmStatic external fun windowJson(nowSec: Long, hours: Int): String
 
@@ -405,5 +304,110 @@ class TrendingCore private constructor() {
         @JvmStatic external fun exportHistoryNative(): String
 
         @JvmStatic external fun importHistoryNative(json: String): Boolean
+    }
+}
+
+/**
+ * Pure JSON decoding for [TrendingCore] responses, kept outside the native class
+ * so JVM unit tests can exercise it without loading libtrending.so.
+ */
+internal object TrendingCoreJson {
+    /** Android's JSONObject.optString turns JSON null into the literal "null". */
+    fun optText(json: JSONObject, key: String, fallback: String = ""): String =
+        if (json.isNull(key)) fallback else json.optString(key, fallback)
+
+    fun optNullableText(json: JSONObject, key: String): String? =
+        if (json.isNull(key)) null else json.optString(key, "").takeIf { it.isNotBlank() }
+
+    fun decodeFeed(json: JSONObject): Feed {
+        val shown = decodeStories(json, "shown")
+        return Feed(
+            hotBars = doubles(json, "hotBars"),
+            newBars = doubles(json, "newBars"),
+            shown = shown,
+            peak = json.optDouble("peak", 1.0),
+            peakHeat = json.optDouble("peakHeat", 1.0),
+            total = json.optLong("total"),
+            fetched = json.optLong("fetched"),
+            stale = json.optBoolean("stale", false),
+            hidden = json.optInt("hidden"),
+            matching = json.optInt("matching", shown.size),
+            derived = json.optBoolean("derived", false),
+            topics = objects(json, "topics") {
+                Topic(optText(it, "word"), it.optInt("count"), it.optDouble("lift", 0.0), it.optBoolean("fresh"))
+            },
+            langs = objects(json, "langs") { Lang(optText(it, "name"), it.optInt("count")) },
+            counts = json.optJSONObject("counts")?.let {
+                Counts(it.optInt("security"), it.optInt("interest"), it.optInt("rising"), it.optInt("unread"))
+            } ?: Counts(),
+            notice = optNullableText(json, "notice"),
+        )
+    }
+
+    fun decodeStory(item: JSONObject): Story = Story(
+        id = optText(item, "id"),
+        title = optText(item, "title"),
+        url = optText(item, "url"),
+        talk = optText(item, "talk"),
+        score = item.optDouble("score", 0.0),
+        extra = item.optDouble("extra", 0.0),
+        meta = optText(item, "meta"),
+        blurb = optText(item, "blurb"),
+        t = item.optLong("t"),
+        heat = item.optDouble("heat", 0.0),
+        flags = item.optInt("flags"),
+        tag = optText(item, "tag"),
+        matched = optText(item, "matched"),
+        domain = optText(item, "domain"),
+        sparkline = optText(item, "sparkline"),
+        spark = doubles(item, "spark"),
+        affectsStack = optText(item, "affects_stack"),
+        crossSource = item.optBoolean("cross_source", false),
+    )
+
+    fun decodeStories(json: JSONObject, key: String): List<Story> =
+        objects(json, key, ::decodeStory)
+
+    fun decodeAlerts(json: JSONObject, fallbackState: String): AlertResult {
+        val alerts = objects(json, "alerts") { a ->
+            Alert(
+                id = optText(a, "id"),
+                kind = AlertKind.from(optText(a, "kind")),
+                source = Source.from(optText(a, "source")),
+                title = optText(a, "title"),
+                url = optText(a, "url"),
+                talk = optText(a, "talk"),
+                score = a.optDouble("score", 0.0),
+                extra = a.optDouble("extra", 0.0),
+                heat = a.optDouble("heat", 0.0),
+                t = a.optLong("t"),
+                reason = optText(a, "reason"),
+                blurb = optText(a, "blurb"),
+                meta = optText(a, "meta"),
+            )
+        }
+        return AlertResult(alerts, optText(json, "state", fallbackState), json.optInt("suppressed"))
+    }
+
+    fun decodeBriefing(json: JSONObject, sinceSec: Long, nowSec: Long): app.karmugil.trending.logic.Briefing =
+        app.karmugil.trending.logic.Briefing(
+            periodStart = json.optLong("period_start", sinceSec),
+            periodEnd = json.optLong("period_end", nowSec),
+            readTimeMins = json.optInt("read_time_mins", 3),
+            brokeOut = decodeStories(json, "broke_out"),
+            affectsYou = decodeStories(json, "affects_you"),
+            crossSource = decodeStories(json, "cross_source"),
+            forYou = decodeStories(json, "for_you"),
+            caughtUpCount = json.optInt("caught_up_count", 0),
+        )
+
+    private fun <T> objects(json: JSONObject, key: String, read: (JSONObject) -> T): List<T> {
+        val array = json.optJSONArray(key) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(read) }
+    }
+
+    private fun doubles(json: JSONObject, key: String): List<Double> {
+        val array = json.optJSONArray(key) ?: return emptyList()
+        return List(array.length()) { index -> array.optDouble(index, 0.0) }
     }
 }

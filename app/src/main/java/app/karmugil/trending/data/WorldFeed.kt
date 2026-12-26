@@ -149,13 +149,13 @@ object WorldFeedClient {
         val out = ArrayList<WorldNewsItem>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val headline = stripHtml(item.optString("story")).ifBlank { continueLabel(item) }
+            val headline = stripHtml(optText(item, "story")).ifBlank { continueLabel(item) }
             if (headline.isBlank()) continue
             val links = item.optJSONArray("links")
             val main = links?.optJSONObject(0)
             val url = pageUrl(main)
             if (url.isBlank()) continue
-            val titleKey = main?.optString("title").orEmpty().ifBlank { headline }
+            val titleKey = main?.let { optText(it, "title") }.orEmpty().ifBlank { headline }
             val id = "world:news:$titleKey"
             out.add(WorldNewsItem(id = id, headline = headline, url = url))
         }
@@ -173,7 +173,7 @@ object WorldFeedClient {
             // Skip Main Page and other non-article namespaces when present.
             val ns = a.optJSONObject("namespace")?.optInt("id", 0) ?: 0
             if (ns != 0) continue
-            val title = displayTitle(a).ifBlank { a.optString("title") }
+            val title = displayTitle(a).ifBlank { optText(a, "title") }
             if (title.isBlank() || title.equals("Main Page", ignoreCase = true)) continue
             val url = pageUrl(a)
             if (url.isBlank()) continue
@@ -183,14 +183,14 @@ object WorldFeedClient {
                 history.size >= 2 -> history.last() > history[history.lastIndex - 1]
                 else -> false
             }
-            val id = "world:read:" + a.optString("title").ifBlank { title }
+            val id = "world:read:" + optText(a, "title").ifBlank { title }
             out.add(
                 WorldMostReadItem(
                     id = id,
                     title = title,
-                    description = a.optString("description").trim(),
+                    description = optText(a, "description").trim(),
                     url = url,
-                    thumbnail = a.optJSONObject("thumbnail")?.optString("source").orEmpty(),
+                    thumbnail = a.optJSONObject("thumbnail")?.let { optText(it, "source") }.orEmpty(),
                     views = views,
                     viewHistory = history,
                     rising = rising,
@@ -211,20 +211,23 @@ object WorldFeedClient {
     }
 
     private fun displayTitle(obj: JSONObject): String {
-        val raw = obj.optString("displaytitle").ifBlank {
-            obj.optJSONObject("titles")?.optString("display").orEmpty()
-        }.ifBlank { obj.optString("normalizedtitle") }
-            .ifBlank { obj.optString("title").replace('_', ' ') }
+        val raw = optText(obj, "displaytitle").ifBlank {
+            obj.optJSONObject("titles")?.let { optText(it, "display") }.orEmpty()
+        }.ifBlank { optText(obj, "normalizedtitle") }
+            .ifBlank { optText(obj, "title").replace('_', ' ') }
         return stripHtml(raw)
     }
 
     private fun pageUrl(obj: JSONObject?): String {
         if (obj == null) return ""
-        val desktop = obj.optJSONObject("content_urls")?.optJSONObject("desktop")?.optString("page")
+        val desktop = obj.optJSONObject("content_urls")?.optJSONObject("desktop")?.let { optText(it, "page") }
         if (!desktop.isNullOrBlank()) return desktop
-        val title = obj.optString("title").ifBlank { return "" }
+        val title = optText(obj, "title").ifBlank { return "" }
         return "https://en.wikipedia.org/wiki/" + title.replace(' ', '_')
     }
+
+    private fun optText(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key, "")
 }
 
 /** Strip tags/comments and decode a few common entities for card text. */

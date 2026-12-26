@@ -89,7 +89,7 @@ object TrendshiftFeedClient {
         var peakHeat = 1.0
         for (i in 0 until items.length()) {
             val obj = items.optJSONObject(i) ?: continue
-            val fullName = obj.optString("full_name").trim()
+            val fullName = optText(obj, "full_name").trim()
             if (fullName.isEmpty() || !fullName.contains('/')) continue
             val stars = obj.optDouble("repository_stars", 0.0)
             val gained = obj.optDouble("repository_stars_gained", 0.0)
@@ -106,14 +106,14 @@ object TrendshiftFeedClient {
                 "ts:${period.hours}:${fullName.replace('/', '_')}"
             }
             val url = "https://github.com/$fullName"
-            val created = parseGithubTime(obj.optString("repository_created_at"))
-            val lang = obj.optString("repository_language")
-                .ifBlank { obj.optString("language") }
+            val created = parseGithubTime(optText(obj, "repository_created_at"))
+            val lang = optText(obj, "repository_language")
+                .ifBlank { optText(obj, "language") }
             val tags = obj.optJSONArray("tags")
             val tagLabel = buildString {
                 if (tags != null) {
                     for (t in 0 until tags.length().coerceAtMost(3)) {
-                        val name = tags.optJSONObject(t)?.optString("display_name").orEmpty()
+                        val name = tags.optJSONObject(t)?.let { optText(it, "display_name") }.orEmpty()
                         if (name.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append(name)
@@ -121,7 +121,7 @@ object TrendshiftFeedClient {
                     }
                 }
             }
-            val blurb = obj.optString("repository_description").trim()
+            val blurb = optText(obj, "repository_description").trim()
             val story = Story(
                 id = id,
                 title = fullName,
@@ -175,7 +175,7 @@ object TrendshiftFeedClient {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val fetched = root.optLong("fetched", 0L)
         if (fetched <= 0L) return null
-        val body = root.optString("body")
+        val body = optText(root, "body")
         if (body.isEmpty()) return null
         val cachedHours = root.optInt("hours", hours)
         val want = TrendshiftPeriod.fromHours(hours).hours
@@ -185,7 +185,7 @@ object TrendshiftFeedClient {
 
     private fun periodWhenLabel(first: JSONObject?, period: TrendshiftPeriod): String {
         if (first == null) return period.label.lowercase()
-        val date = first.optString("date").trim()
+        val date = optText(first, "date").trim()
         if (date.isNotEmpty()) return date.take(10)
         val year = first.optInt("year", 0)
         val week = first.optInt("week", 0)
@@ -278,6 +278,9 @@ object TrendshiftFeedClient {
         }
         return out.toString()
     }
+
+    private fun optText(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key, "")
 
     private fun parseGithubTime(text: String): Long {
         if (text.isBlank()) return 0L

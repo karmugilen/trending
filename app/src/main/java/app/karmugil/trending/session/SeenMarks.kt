@@ -8,7 +8,7 @@ package app.karmugil.trending.session
  */
 interface SeenMarks {
     /** Prepend [id] when new; null means already marked (no-op). Caps at [max]. */
-    fun markSeen(current: List<String>, id: String, max: Int = 200): List<String>?
+    fun markSeen(current: List<String>, id: String, max: Int = MAX_SEEN): List<String>?
 
     fun markUnseen(current: List<String>, id: String): List<String>
 
@@ -21,15 +21,23 @@ interface SeenMarks {
     fun mergeBriefingIds(
         current: List<String>,
         briefingIds: List<String>,
-        max: Int = 300,
+        max: Int = MAX_SEEN,
     ): List<String>
+
+    companion object {
+        const val MAX_SEEN = 3000
+    }
 }
 
 /** Default seen-mark rules used by [TrendingViewModel]. */
 object DefaultSeenMarks : SeenMarks {
     override fun markSeen(current: List<String>, id: String, max: Int): List<String>? {
-        if (id.isEmpty() || id in current) return null
-        return (listOf(id) + current).take(max)
+        if (id.isEmpty() || max <= 0 || id in current) return null
+        val keep = minOf(current.size, max - 1)
+        val out = ArrayList<String>(keep + 1)
+        out.add(id)
+        for (i in 0 until keep) out.add(current[i])
+        return out
     }
 
     override fun markUnseen(current: List<String>, id: String): List<String> =
@@ -44,6 +52,22 @@ object DefaultSeenMarks : SeenMarks {
         max: Int,
     ): List<String> {
         if (briefingIds.isEmpty()) return current
-        return (briefingIds + current).distinct().take(max)
+        if (max <= 0) return emptyList()
+        val seen = LinkedHashSet<String>(minOf(briefingIds.size + current.size, max))
+        for (id in briefingIds) {
+            if (id.isNotEmpty()) {
+                seen.add(id)
+                if (seen.size >= max) break
+            }
+        }
+        if (seen.size < max) {
+            for (id in current) {
+                if (id.isNotEmpty()) {
+                    seen.add(id)
+                    if (seen.size >= max) break
+                }
+            }
+        }
+        return ArrayList(seen)
     }
 }
