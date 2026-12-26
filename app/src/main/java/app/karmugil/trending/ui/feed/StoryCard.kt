@@ -85,16 +85,17 @@ import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.Mode
-import app.karmugil.trending.logic.RepoGainSource
+import app.karmugil.trending.logic.PeriodGainKind
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.StoryBadge
+import app.karmugil.trending.logic.TimedScore
 import app.karmugil.trending.logic.cardTitleMaxLines
+import app.karmugil.trending.logic.computePeriodGain
 import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
 import app.karmugil.trending.logic.isCriticalStory
 import app.karmugil.trending.logic.repoDescriptionLine
 import app.karmugil.trending.logic.repoDisplayCreatedAt
-import app.karmugil.trending.logic.resolveRepoGain
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
 import app.karmugil.trending.logic.willShowGrowthChart
@@ -126,6 +127,7 @@ internal fun StoryCard(
     maxListGain: Double = 0.0,
     repoMeta: MergedRepoMeta? = null,
     periodSec: Long = 86_400L,
+    samples: List<TimedScore> = emptyList(),
     read: Boolean,
     saved: Boolean,
     highlight: Boolean = false,
@@ -153,15 +155,15 @@ internal fun StoryCard(
             else -> ui.feedId.isHn
         }
     }
-    val repoGain = remember(
-        story.id, story.spark, story.score, story.extra, story.createdAt,
-        repoMeta, ui.nowSec / 60, periodSec, hn,
+    val repoPeriodGain = remember(
+        story.id, story.score, story.extra, story.createdAt,
+        repoMeta, samples, ui.nowSec / 60, periodSec, hn,
     ) {
-        if (!hn) resolveRepoGain(story, repoMeta, ui.nowSec, periodSec) else null
+        if (!hn) computePeriodGain(story, periodSec, ui.nowSec, samples, repoMeta) else null
     }
-    val starsGained = remember(repoGain) {
-        val g = repoGain ?: return@remember null
-        if (g.hasChart && g.source != RepoGainSource.AVERAGE_FROM_AGE) g.gain else null
+    val starsGainedLabel = remember(repoPeriodGain) {
+        val g = repoPeriodGain ?: return@remember null
+        if (g.hasChart && g.kind != PeriodGainKind.AVERAGE_FROM_AGE) g.formatGainLabel().takeIf { it.isNotEmpty() } else null
     }
     val displayCreatedAt = remember(story.id, story.t, story.createdAt, repoMeta) {
         repoDisplayCreatedAt(story, repoMeta)
@@ -214,9 +216,9 @@ internal fun StoryCard(
     val shape = RoundedCornerShape(14.dp)
 
     val chartShowsGain = remember(
-        story.id, story.spark, story.sparkline, story.score, story.extra,
+        story.id, story.score, story.extra,
         story.meta, story.heat, story.flags, story.t, story.createdAt,
-        chartStyle, chartMethod, ui.nowSec / 60, maxListGain, compact, repoMeta, periodSec,
+        chartStyle, chartMethod, ui.nowSec / 60, maxListGain, compact, repoMeta, periodSec, samples,
     ) {
         willShowGrowthChart(
             story = story,
@@ -227,6 +229,7 @@ internal fun StoryCard(
             compact = compact,
             repoMeta = repoMeta,
             periodSec = periodSec,
+            samples = samples,
         )
     }
 
@@ -481,8 +484,9 @@ internal fun StoryCard(
                         hn = hn,
                         repoMeta = repoMeta,
                         periodSec = periodSec,
+                        samples = samples,
                         displayCreatedAt = displayCreatedAt,
-                        starsGained = starsGained,
+                        starsGainedLabel = starsGainedLabel,
                         ghSourceLabel = ghSourceLabel,
                         ghFullSourceLabel = ghFullSourceLabel,
                         spikeSourceLabel = spikeSourceLabel,
@@ -508,8 +512,9 @@ internal fun StoryCard(
                         hn = hn,
                         repoMeta = repoMeta,
                         periodSec = periodSec,
+                        samples = samples,
                         displayCreatedAt = displayCreatedAt,
-                        starsGained = starsGained,
+                        starsGainedLabel = starsGainedLabel,
                         ghSourceLabel = ghSourceLabel,
                         ghFullSourceLabel = ghFullSourceLabel,
                         badges = badges,
@@ -540,8 +545,9 @@ private fun CompactCardBody(
     hn: Boolean,
     repoMeta: MergedRepoMeta?,
     periodSec: Long,
+    samples: List<TimedScore>,
     displayCreatedAt: Long?,
-    starsGained: Double?,
+    starsGainedLabel: String?,
     ghSourceLabel: String?,
     ghFullSourceLabel: String?,
     spikeSourceLabel: String?,
@@ -581,7 +587,7 @@ private fun CompactCardBody(
     }
     val statsText = remember(
         displayCreatedAt, story.score,
-        hn, starsGained, chartShowsGain, ui.nowSec / 60,
+        hn, starsGainedLabel, chartShowsGain, ui.nowSec / 60,
     ) {
         buildList {
             if (displayCreatedAt != null && displayCreatedAt > 0L) add(shortAge(displayCreatedAt, ui.nowSec))
@@ -589,8 +595,8 @@ private fun CompactCardBody(
                 add(formatPoints(story.score))
             } else {
                 add("${TrendingCore.fmtCompact(story.score)}★")
-                if (!chartShowsGain && starsGained != null && starsGained >= 1.0) {
-                    add("+${TrendingCore.fmtCompact(starsGained)}★")
+                if (!chartShowsGain && !starsGainedLabel.isNullOrEmpty()) {
+                    add(starsGainedLabel)
                 }
             }
         }.joinToString(" · ")
@@ -696,6 +702,7 @@ private fun CompactCardBody(
                 compact = true,
                 repoMeta = repoMeta,
                 periodSec = periodSec,
+                samples = samples,
                 read = read,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
@@ -711,8 +718,9 @@ private fun ComfortableCardBody(
     hn: Boolean,
     repoMeta: MergedRepoMeta?,
     periodSec: Long,
+    samples: List<TimedScore>,
     displayCreatedAt: Long?,
-    starsGained: Double?,
+    starsGainedLabel: String?,
     ghSourceLabel: String?,
     ghFullSourceLabel: String?,
     badges: List<StoryBadge>,
@@ -840,13 +848,13 @@ private fun ComfortableCardBody(
                     onLongPress = onLongPress,
                 )
             } else if (!hn) {
-                if (!chartShowsGain && starsGained != null && starsGained >= 1.0) {
+                if (!chartShowsGain && !starsGainedLabel.isNullOrEmpty()) {
                     StatChip(
                         icon = AppIcons.TrendingUp,
-                        text = "+${TrendingCore.fmtCompact(starsGained)}★",
+                        text = starsGainedLabel,
                         tint = if (read) faded else colors.primary,
                     )
-                } else if (starsGained == null && story.extra > 0) {
+                } else if (starsGainedLabel == null && story.extra > 0) {
                     Text(
                         "${TrendingCore.fmtCompact(story.extra)} ${if (story.extra == 1.0) "fork" else "forks"}",
                         style = MaterialTheme.typography.labelMedium,
@@ -897,6 +905,7 @@ private fun ComfortableCardBody(
                 compact = false,
                 repoMeta = repoMeta,
                 periodSec = periodSec,
+                samples = samples,
                 read = read,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )

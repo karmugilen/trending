@@ -35,14 +35,16 @@ class DotChartColumns(
     val speedLevels: IntArray,
     /** Highest speed colour present across columns (used to colour the `+gain` label). */
     val peakSpeed: SpeedLevel,
-    /** True when derived from real recorded snapshots; false for muted estimates. */
+    /** True when derived from real recorded snapshots; false for estimates. */
     val measured: Boolean,
+    /** Per-column measured flag: true = bright recorded stretch, false = softer unrecorded stretch. */
+    val colMeasured: BooleanArray = BooleanArray(heights.size) { measured },
 ) {
     val size: Int get() = heights.size
     val isEmpty: Boolean get() = heights.isEmpty()
 
     companion object {
-        val EMPTY = DotChartColumns(IntArray(0), IntArray(0), SpeedLevel.SLOW, measured = false)
+        val EMPTY = DotChartColumns(IntArray(0), IntArray(0), SpeedLevel.SLOW, measured = false, BooleanArray(0))
     }
 }
 
@@ -139,11 +141,18 @@ fun maxListGainForEstimates(
     repoMetaById: Map<String, MergedRepoMeta> = emptyMap(),
     nowSec: Long = 0L,
     periodSec: Long = 86_400L,
+    samplesById: Map<String, List<TimedScore>> = emptyMap(),
 ): Double {
     val gains = stories.mapNotNull { story ->
         val floor = if (isGithubStory(story)) 1.0 else MIN_ESTIMATE_CHART_GAIN
-        knownRepoGain(story, repoMetaById[story.id], nowSec, periodSec)
-            ?.takeIf { it >= floor }
+        val gain = if (nowSec > 0L) {
+            val meta = repoMetaById[story.id]
+            val samples = mergeSamplesForStory(story.id, meta?.aliasIds.orEmpty(), samplesById)
+            computePeriodGain(story, periodSec, nowSec, samples, meta).gain
+        } else {
+            knownRepoGain(story, repoMetaById[story.id], nowSec, periodSec)
+        }
+        gain?.takeIf { it >= floor }
     }
     return percentile90(gains, minGain = 1.0)
 }
@@ -161,17 +170,137 @@ fun willShowGrowthChart(
     compact: Boolean,
     repoMeta: MergedRepoMeta? = null,
     periodSec: Long = 86_400L,
+    samples: List<TimedScore> = emptyList(),
 ): Boolean {
     if (style == ChartStyle.OFF) return false
-    val gain = knownRepoGain(story, repoMeta, nowSec, periodSec)
-    val series = growthSeries(story, nowSec, allowEstimate, knownGain = gain)
-    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return false
+    val result = computePeriodGain(story, periodSec, nowSec, samples, repoMeta)
+    if (!result.hasChart) return false
+    if (!allowEstimate && !result.measured) return false
+    val gain = result.gain ?: return false
     val rows = if (compact) 7 else 10
     val floor = if (isGithubStory(story)) 1.0 else MIN_ESTIMATE_CHART_GAIN
-    if (!series.measured && estimateHeightScale(gain ?: 0.0, maxListGain, rows, minGain = floor) <= 0f) {
+    if (!result.measured && estimateHeightScale(gain, maxListGain, rows, minGain = floor) <= 0f) {
         return false
     }
     return true
+}
+
+/**
+ * Build card dot-matrix columns directly from a shared [PeriodGainResult],
+ * preserving exact per-column recorded vs unrecorded stretches (`colMeasured`)
+ * so unrecorded stretches draw softer and recorded stretches draw brighter.
+ */
+fun buildPeriodDotColumns(
+    result: PeriodGainResult,
+    cols: Int,
+    rows: Int,
+    heightScale: Float = 1f,
+): DotChartColumns {
+    if (cols <= 0 || rows <= 0 || !result.hasChart) return DotChartColumns.EMPTY
+    val pts = result.deltaPoints.filter { it.score.isFinite() }
+    if (pts.size < 2) return DotChartColumns.EMPTY
+    val safeScale = if (heightScale.isFinite()) heightScale.coerceIn(0f, 1f) else 0f
+    if (safeScale <= 0f) return DotChartColumns.EMPTY
+
+    val firstT = pts.first().t.toDouble()
+    val lastT = pts.last().t.toDouble()
+    val spanT = (lastT - firstT).coerceAtLeast(1.0)
+    val hasSegFlags = result.segmentMeasured.size == pts.size - 1
+
+    val colCum = FloatArray(cols)
+    val colRate = FloatArray(cols)
+    val colMeas = BooleanArray(cols) { result.measured }
+
+    var seg = 0
+    for (c in 0 until cols) {
+        val colT = if (cols == 1) firstT else firstT + spanT * c / (cols - 1)
+        while (seg < pts.size - 2 && pts[seg + 1].t < colT) {
+            seg++
+        }
+        val p0 = pts[seg]
+        val p1 = pts[seg + 1]
+        val dt = (p1.t - p0.t).toDouble()
+        val value = if (dt <= 0.0) {
+            p1.score
+        } else {
+            val f = ((colT - p0.t) / dt).coerceIn(0.0, 1.0)
+            p0.score + (p1.score - p0.score) * f
+        }
+        colCum[c] = value.toFloat().coerceAtLeast(0f)
+        val segRate = if (dt > 0.0) ((p1.score - p0.score) / dt).coerceAtLeast(0.0).toFloat() else 0f
+        colRate[c] = segRate
+        colMeas[c] = if (hasSegFlags) result.segmentMeasured[seg] else result.measured
+    }
+
+    var minVal = Float.POSITIVE_INFINITY
+    var maxVal = Float.NEGATIVE_INFINITY
+    for (v in colCum) {
+        if (v < minVal) minVal = v
+        if (v > maxVal) maxVal = v
+    }
+    val effectiveMaxRows = (rows * safeScale).coerceAtLeast(1f)
+    val heights = IntArray(cols)
+    if (maxVal <= 0f) {
+        heights.fill(0)
+    } else if (maxVal - minVal < 1e-4f) {
+        val flatH = ceil(effectiveMaxRows * 0.35f).toInt().coerceIn(1, rows)
+        heights.fill(flatH)
+    } else {
+        val floor = if (minVal <= maxVal * 0.15f) 0f else minVal * 0.85f
+        val range = (maxVal - floor).coerceAtLeast(1e-4f)
+        for (c in 0 until cols) {
+            val frac = ((colCum[c] - floor) / range).coerceIn(0f, 1f)
+            heights[c] = if (colCum[c] <= 0f && c == 0) {
+                1 // keep start visible at bottom row
+            } else {
+                (frac * effectiveMaxRows).roundToInt().coerceIn(1, rows)
+            }
+        }
+    }
+
+    val speedLevels = IntArray(cols)
+    var peakSpeed = SpeedLevel.SLOW
+    if (colMeas.any { it }) {
+        var maxRate = 0f
+        var minPosRate = Float.POSITIVE_INFINITY
+        for (c in 0 until cols) {
+            if (!colMeas[c]) continue
+            val r = colRate[c]
+            if (r > maxRate) maxRate = r
+            if (r > 0f && r < minPosRate) minPosRate = r
+        }
+        val hasVariation = maxRate > 0f && minPosRate.isFinite() && maxRate > minPosRate * 1.35f
+        for (c in 0 until cols) {
+            if (!colMeas[c]) {
+                speedLevels[c] = SpeedLevel.SLOW.index
+                continue
+            }
+            val r = colRate[c]
+            val level = when {
+                r <= 0f || maxRate <= 0f -> SpeedLevel.SLOW
+                !hasVariation -> SpeedLevel.MEDIUM
+                else -> {
+                    val ratio = r / maxRate
+                    when {
+                        ratio >= 0.85f -> SpeedLevel.BURST
+                        ratio >= 0.60f -> SpeedLevel.FAST
+                        ratio >= 0.30f -> SpeedLevel.MEDIUM
+                        else -> SpeedLevel.SLOW
+                    }
+                }
+            }
+            speedLevels[c] = level.index
+            if (level.index > peakSpeed.index) peakSpeed = level
+        }
+    }
+
+    return DotChartColumns(
+        heights = heights,
+        speedLevels = speedLevels,
+        peakSpeed = peakSpeed,
+        measured = result.measured,
+        colMeasured = colMeas,
+    )
 }
 
 /**

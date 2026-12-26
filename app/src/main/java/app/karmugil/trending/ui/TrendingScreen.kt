@@ -48,18 +48,21 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.TrendingUi
+import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.FeedId
@@ -70,15 +73,20 @@ import app.karmugil.trending.logic.GitHubSort
 import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
-import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.TimedScore
 import app.karmugil.trending.logic.feedSummary
 import app.karmugil.trending.logic.isRepoRead
 import app.karmugil.trending.logic.isRepoSaved
 import app.karmugil.trending.logic.maxListGainForEstimates
+import app.karmugil.trending.logic.mergeSamplesForStory
+import app.karmugil.trending.logic.moversAxisSpec
 import app.karmugil.trending.logic.readProgress
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.karmugil.trending.ui.feed.CatchUpRow
 import app.karmugil.trending.ui.feed.DotSkeletonCard
 import app.karmugil.trending.ui.feed.EmptyFeedState
@@ -338,6 +346,45 @@ fun TrendingScreen(
     val effectiveBottomPadding = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
     val showOverflow = showNavOverflow
 
+    // Shared period span and timed snapshots for BOTH cards and the Top-5 overview.
+    val periodSec = remember(ui.feedId, ui.mode, ui.hours, ui.spikesCreatedWithin) {
+        moversAxisSpec(ui.feedId, ui.mode, ui.hours, ui.spikesCreatedWithin).windowSec
+    }
+    val context = LocalContext.current
+    val visibleRowIds = remember(ui.feed?.shown, ui.ghRepoMeta) {
+        val shown = ui.feed?.shown.orEmpty()
+        buildList(shown.size * 2) {
+            for (s in shown) {
+                add(s.id)
+                ui.ghRepoMeta[s.id]?.aliasIds?.let { addAll(it) }
+            }
+        }.distinct()
+    }
+    val samplesById by produceState(
+        initialValue = emptyMap<String, List<TimedScore>>(),
+        visibleRowIds,
+        ui.nowSec / 60,
+        periodSec,
+        chartStyle,
+    ) {
+        if (chartStyle == ChartStyle.OFF || visibleRowIds.isEmpty()) {
+            value = emptyMap()
+            return@produceState
+        }
+        val since = (ui.nowSec - periodSec - 86_400L).coerceAtLeast(0L)
+        value = withContext(Dispatchers.IO) {
+            try {
+                SnapshotStore.get(context).samplesForIds(visibleRowIds, since).mapValues { (_, samples) ->
+                    samples.map { TimedScore(it.t, it.score) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+    }
+
     var isWideScreen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
@@ -371,6 +418,8 @@ fun TrendingScreen(
             onMoversExpandedChange = setMoversExpanded,
             moversDeltaMode = moversDeltaMode,
             onMoversDeltaMode = { moversDeltaMode = it },
+            periodSec = periodSec,
+            samplesById = samplesById,
         )
         val header = FeedHeaderState(
             ui = ui,
@@ -528,6 +577,8 @@ private class FeedListState(
     val onMoversExpandedChange: (Boolean) -> Unit,
     val moversDeltaMode: Boolean,
     val onMoversDeltaMode: (Boolean) -> Unit,
+    val periodSec: Long,
+    val samplesById: Map<String, List<TimedScore>>,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -847,13 +898,9 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     modifier = pad.padding(top = 8.dp, bottom = 6.dp),
                 )
             }
-            // Single ordered list shared by BOTH the Top-5 overview and the cards below.
+            // Single ordered list, period, and snapshot map shared by BOTH the Top-5 overview and every card below.
             val rows = feed.shown.distinctBy { it.id }
-            val periodSec = if (ui.github) {
-                Slots.engagementLookbackHours(ui.hours).toLong() * 3600L
-            } else {
-                ui.hours.toLong() * 3600L
-            }
+            val periodSec = list.periodSec
             if (list.chartStyle != ChartStyle.OFF) {
                 item(key = "movers") {
                     MoversCollapsibleSection(
@@ -871,17 +918,19 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                         selectedId = list.focusStoryId,
                         onSelect = list.onJumpToMover,
                         repoMetaById = ui.ghRepoMeta,
+                        samplesById = list.samplesById,
                         modifier = pad.padding(bottom = 8.dp),
                     )
                 }
             }
-            val maxListGain = maxListGainForEstimates(rows, ui.ghRepoMeta, ui.nowSec, periodSec)
+            val maxListGain = maxListGainForEstimates(rows, ui.ghRepoMeta, ui.nowSec, periodSec, list.samplesById)
             itemsIndexed(
                 items = rows,
                 key = { _, story -> story.id },
                 contentType = { _, _ -> if (list.compactCards) "story_compact" else "story_full" },
             ) { index, story ->
                 val meta = ui.ghRepoMeta[story.id]
+                val storySamples = mergeSamplesForStory(story.id, meta?.aliasIds.orEmpty(), list.samplesById)
                 val reduceMotion = LocalReduceMotion.current
                 val cardPad = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp)
                 val cardMod = if (reduceMotion) {
@@ -907,6 +956,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     maxListGain = maxListGain,
                     repoMeta = meta,
                     periodSec = periodSec,
+                    samples = storySamples,
                     read = isRepoRead(story, list.seen, meta?.aliasIds.orEmpty()),
                     saved = isRepoSaved(story, list.saved, list.savedRepoKeys, meta?.aliasIds.orEmpty()),
                     highlight = story.id == list.focusStoryId,

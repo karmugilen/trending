@@ -298,7 +298,11 @@ internal class StoryDotGeometry(
     val dotDiam: Float,
 )
 
-/** Build [StoryDotGeometry] for the current canvas size and [heights]/[speedLevels]. */
+/**
+ * Build [StoryDotGeometry] for the current canvas size and [heights]/[speedLevels].
+ * When [colMeasured] is set, recorded columns go into speed batches and unrecorded
+ * columns into the soft [StoryDotGeometry.muted] batch (period-gain charts).
+ */
 internal fun buildStoryDotGeometry(
     heights: IntArray,
     speedLevels: IntArray,
@@ -309,6 +313,7 @@ internal fun buildStoryDotGeometry(
     height: Float,
     padX: Float,
     padY: Float,
+    colMeasured: BooleanArray? = null,
 ): StoryDotGeometry {
     val cols = heights.size
     val empty = StoryDotGeometry(
@@ -330,10 +335,7 @@ internal fun buildStoryDotGeometry(
     val cellW = chartW / cols
     val cellH = chartH / rows
     val step = minOf(cellW, cellH)
-    val dotDiam = (step * 0.62f).coerceIn(padX * 1.6f, padX * 3.6f).let {
-        // padX is in px already (1.dp); keep a sane clamp when pad is tiny
-        if (it.isFinite() && it > 0.5f) it else (step * 0.62f).coerceIn(1.5f, 4f)
-    }
+    val dotDiam = (step * 0.62f).coerceIn(1.5f, 4f)
 
     val unlit = CachedDotBatch(cols * rows / 2 + 8)
     val muted = CachedDotBatch(cols * rows / 2 + 8)
@@ -344,25 +346,21 @@ internal fun buildStoryDotGeometry(
         val lit = heights[c].coerceIn(0, rows)
         val cx = padX + (c + 0.5f) * cellW
         val spd = speedLevels.getOrElse(c) { 0 }.coerceIn(0, 3)
+        val colMeas = colMeasured?.getOrElse(c) { measured } ?: measured
         val isLast = c == cols - 1
         for (r in 0 until rows) {
             val cy = height - padY - (r + 0.5f) * cellH
             if (r >= lit) {
                 unlit.add(0.2f, cx, cy, c, r)
-            } else if (!measured) {
-                if (isLast && r == lit - 1) {
-                    tip = CachedTip(c, r, Offset(cx, cy), spd)
-                } else {
-                    val bright = 0.25f + 0.60f * (r + 1f) / rows
-                    muted.add(bright, cx, cy, c, r)
-                }
+            } else if (isLast && r == lit - 1) {
+                // Tip speedIndex carries measured bit in high nibble via +4 when soft.
+                tip = CachedTip(c, r, Offset(cx, cy), if (colMeas) spd else spd + 4)
+            } else if (colMeas) {
+                val bright = 0.35f + 0.65f * (r + 1f) / rows
+                speed[spd].add(bright, cx, cy, c, r)
             } else {
-                if (isLast && r == lit - 1) {
-                    tip = CachedTip(c, r, Offset(cx, cy), spd)
-                } else {
-                    val bright = 0.35f + 0.65f * (r + 1f) / rows
-                    speed[spd].add(bright, cx, cy, c, r)
-                }
+                val bright = 0.25f + 0.60f * (r + 1f) / rows
+                muted.add(bright, cx, cy, c, r)
             }
         }
     }
