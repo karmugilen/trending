@@ -220,57 +220,72 @@ class SettingsStore private constructor(context: Context) {
         muted = s.muted.mapNotNull(::normalizeMute).distinct().take(MAX_MUTED),
     ).withAtLeastOneFeed()
 
-    private fun read(): Settings = clean(
-        Settings(
-            source = Source.from(prefs.getString(KEY_SRC, "hn")),
-            mode = Mode.from(prefs.getString(KEY_MODE, "hot")),
-            hours = prefs.getInt(KEY_WIN, 6),
-            seen = strings(KEY_SEEN),
-            themeMode = ThemeMode.from(prefs.getString("theme", null)),
-            palette = prefs.getInt("palette", 0),
-            dynamicColor = prefs.getBoolean("dynamic", true),
-            hideSpam = prefs.getBoolean("hideSpam", true),
-            chartStyle = ChartStyle.from(prefs.getString("chartStyle", null)),
-            chartMethod = ChartMethod.from(prefs.getString("chartMethod", null)),
-            openInApp = prefs.getBoolean("openInApp", true),
-            notify = prefs.getBoolean("notify", false),
-            notifyBreaking = prefs.getBoolean("notifyBreaking", true),
-            notifySecurity = prefs.getBoolean("notifySecurity", true),
-            interests = strings("interests"),
-            sensitivity = prefs.getInt("sensitivity", 1),
-            intervalMin = prefs.getInt("intervalMin", 30),
-            notifyHn = prefs.getBoolean("notifyHn", true),
-            notifyGh = prefs.getBoolean("notifyGh", true),
-            stackDependencies = strings("stackDependencies"),
-            lastBriefingSeenSec = prefs.getLong("lastBriefingSeenSec", 0L),
-            lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
-            ghOfficial = prefs.getBoolean("ghOfficial", false),
-            spikes = prefs.getBoolean("spikes", false),
-            // New installs land on HN (World/New/Spikes tabs default hidden).
-            world = if (!prefs.contains(KEY_SCHEMA)) false else prefs.getBoolean("world", false),
-            trendshift = prefs.getBoolean("trendshift", false),
-            tabs = prefs.getString("tabs", "").orEmpty(),
-            // Brand-new installs see onboarding. Upgrades that already had a schema
-            // skip it so existing users are not forced through the welcome flow.
-            onboarded = when {
-                prefs.contains("onboarded") -> prefs.getBoolean("onboarded", false)
-                prefs.contains(KEY_SCHEMA) -> true
-                else -> false
-            },
-            // Defaults: HN + Trending + Shift on; World / New / Spikes off until chosen.
-            showWorld = prefs.getBoolean("showWorld", false),
-            showHn = prefs.getBoolean("showHn", true),
-            showTrending = prefs.getBoolean("showTrending", true),
-            showTrendshift = prefs.getBoolean("showTrendshift", true),
-            showNew = prefs.getBoolean("showNew", false),
-            showSpikes = prefs.getBoolean("showSpikes", false),
-            compactCards = prefs.getBoolean("compactCards", true),
-            reduceMotion = prefs.getBoolean("reduceMotion", false),
-            swipeActions = prefs.getBoolean("swipeActions", true),
-            showMovers = prefs.getBoolean("showMovers", false),
-            muted = strings("muted"),
-        ),
-    )
+    private fun read(): Settings {
+        val hasSchema = prefs.contains(KEY_SCHEMA)
+        val storedSchema = prefs.getInt(KEY_SCHEMA, 0)
+        val rawChartStyle = prefs.getString("chartStyle", null)
+        val migratedChartStyle = migrateChartStyle(rawChartStyle, storedSchema)
+
+        val settings = clean(
+            Settings(
+                source = Source.from(prefs.getString(KEY_SRC, "hn")),
+                mode = Mode.from(prefs.getString(KEY_MODE, "hot")),
+                hours = prefs.getInt(KEY_WIN, 6),
+                seen = strings(KEY_SEEN),
+                themeMode = ThemeMode.from(prefs.getString("theme", null)),
+                palette = prefs.getInt("palette", 0),
+                dynamicColor = prefs.getBoolean("dynamic", true),
+                hideSpam = prefs.getBoolean("hideSpam", true),
+                chartStyle = migratedChartStyle,
+                chartMethod = ChartMethod.from(prefs.getString("chartMethod", null)),
+                openInApp = prefs.getBoolean("openInApp", true),
+                notify = prefs.getBoolean("notify", false),
+                notifyBreaking = prefs.getBoolean("notifyBreaking", true),
+                notifySecurity = prefs.getBoolean("notifySecurity", true),
+                interests = strings("interests"),
+                sensitivity = prefs.getInt("sensitivity", 1),
+                intervalMin = prefs.getInt("intervalMin", 30),
+                notifyHn = prefs.getBoolean("notifyHn", true),
+                notifyGh = prefs.getBoolean("notifyGh", true),
+                stackDependencies = strings("stackDependencies"),
+                lastBriefingSeenSec = prefs.getLong("lastBriefingSeenSec", 0L),
+                lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
+                ghOfficial = prefs.getBoolean("ghOfficial", false),
+                spikes = prefs.getBoolean("spikes", false),
+                // New installs land on HN (World/New/Spikes tabs default hidden).
+                world = if (!hasSchema) false else prefs.getBoolean("world", false),
+                trendshift = prefs.getBoolean("trendshift", false),
+                tabs = prefs.getString("tabs", "").orEmpty(),
+                // Brand-new installs see onboarding. Upgrades that already had a schema
+                // skip it so existing users are not forced through the welcome flow.
+                onboarded = when {
+                    prefs.contains("onboarded") -> prefs.getBoolean("onboarded", false)
+                    hasSchema -> true
+                    else -> false
+                },
+                // Defaults: HN + Trending + Shift on; World / New / Spikes off until chosen.
+                showWorld = prefs.getBoolean("showWorld", false),
+                showHn = prefs.getBoolean("showHn", true),
+                showTrending = prefs.getBoolean("showTrending", true),
+                showTrendshift = prefs.getBoolean("showTrendshift", true),
+                showNew = prefs.getBoolean("showNew", false),
+                showSpikes = prefs.getBoolean("showSpikes", false),
+                compactCards = prefs.getBoolean("compactCards", true),
+                reduceMotion = prefs.getBoolean("reduceMotion", false),
+                swipeActions = prefs.getBoolean("swipeActions", true),
+                showMovers = prefs.getBoolean("showMovers", false),
+                muted = strings("muted"),
+            ),
+        )
+        if ((hasSchema || rawChartStyle != null) && storedSchema < SCHEMA) {
+            prefs.edit()
+                .putString("chartStyle", settings.chartStyle.key)
+                .putInt(KEY_SCHEMA, SCHEMA)
+                .putBoolean("onboarded", settings.onboarded)
+                .apply()
+        }
+        return settings
+    }
 
     private fun write(s: Settings, writeSeen: Boolean) {
         val editor = prefs.edit()
@@ -339,9 +354,23 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_WIN = "win"
         private const val KEY_SEEN = "seen"
         private const val KEY_SCHEMA = "schema"
-        private const val SCHEMA = 2
+        internal const val SCHEMA = 3
         private const val MAX_SEEN = SeenMarks.MAX_SEEN
         private const val MAX_INTERESTS = 12
+
+        /**
+         * One-time move from BARS to DOTS when upgrading from schema < 3:
+         * older installs wrote chartStyle="bars" even when never chosen.
+         * Leaves LINE and OFF untouched, and preserves BARS once schema >= 3.
+         */
+        internal fun migrateChartStyle(storedKey: String?, storedSchema: Int): ChartStyle {
+            val parsed = ChartStyle.from(storedKey)
+            return if (storedSchema < SCHEMA && parsed == ChartStyle.BARS) {
+                ChartStyle.DOTS
+            } else {
+                parsed
+            }
+        }
 
         @Volatile private var instance: SettingsStore? = null
 

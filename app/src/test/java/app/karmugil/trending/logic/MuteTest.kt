@@ -226,4 +226,127 @@ class MuteTest {
         assertEquals(listOf(keep), filtered.crossSource)
         assertEquals(listOf(keep), filtered.forYou)
     }
+
+    @Test
+    fun muteRules_matchesLegacyBehaviorAcrossVariedSample() {
+        val sampleMutes = listOf(
+            "   ",
+            "https://",
+            "https://www.NYTimes.com/2026/news?ref=hn",
+            "SUB.Example.org:8080/path",
+            "node.js",
+            "  Machine   Learning ",
+            "AI",
+            "crypto",
+            "acme/turbo-web",
+            "rust-lang.org",
+            "c++",
+            "zero-day",
+            "example.io",
+            "ai", // duplicate
+        )
+        val stories = listOf(
+            story(id = "hn:1", title = "Plain Rust post", url = "https://kernel.org/a", domain = "kernel.org"),
+            story(id = "hn:2", title = "Open-source AI agents", url = "https://foo.dev/p", domain = "foo.dev"),
+            story(id = "hn:3", title = "How to maintain databases", url = "https://foo.dev/p", domain = "foo.dev"),
+            story(id = "hn:4", title = "Morning briefing", url = "https://cooking.nytimes.com/a", domain = "cooking.nytimes.com"),
+            story(id = "hn:5", title = "Lookalike", url = "https://fakenytimes.com/a", domain = "fakenytimes.com"),
+            story(id = "hn:6", title = "Node.js 24 ships faster", url = "https://dev.to/a", domain = "dev.to"),
+            story(id = "hn:7", title = "Inspecting node.json files", url = "https://dev.to/a", domain = "dev.to"),
+            story(id = "hn:8", title = "Deep\t\nMachine  Learning notes", url = "https://ml.dev/1", domain = "ml.dev"),
+            story(id = "hn:9", title = "Machine tools for learning", url = "https://ml.dev/2", domain = "ml.dev"),
+            story(id = "hn:10", title = "Wallet", blurb = "Built for CRYPTO holders", url = "https://w.dev/1", domain = "w.dev"),
+            story(id = "hn:11", title = "Security", blurb = "Cryptography primer", url = "https://w.dev/2", domain = "w.dev"),
+            story(id = "gh:12", title = "Fast browser", url = "https://github.com/acme/turbo-web", domain = ""),
+            story(id = "gh:13", title = "Other repo", url = "https://github.com/acme/other", domain = ""),
+            story(id = "hn:14", title = "Subdomain hit", url = "https://a.sub.example.org/x", domain = ""),
+            story(id = "hn:15", title = "Parent domain miss", url = "https://example.org/x", domain = "example.org"),
+            story(id = "hn:16", title = "Critical zero-day found", url = "https://sec.dev/1", domain = "sec.dev"),
+            story(id = "hn:17", title = "Rust release", url = "https://blog.rust-lang.org/2026", domain = "blog.rust-lang.org"),
+            story(id = "hn:18", title = "C++ 26 ranges", url = "https://isocpp.org/a", domain = "isocpp.org"),
+            story(id = "hn:19", title = "Empty fields", url = "", domain = "", blurb = ""),
+        )
+
+        val rules = MuteRules.of(sampleMutes)
+        for (s in stories) {
+            val legacy = legacyIsMuted(s.title, s.blurb, s.url, s.domain, sampleMutes)
+            assertEquals("Mismatch on ${s.id} (${s.title})", legacy, isMuted(s, sampleMutes))
+            assertEquals("MuteRules mismatch on ${s.id}", legacy, rules.matches(s))
+        }
+
+        // Empty or blank-only mute lists produce empty rules and never match.
+        assertTrue(MuteRules.of(emptyList()).isEmpty)
+        assertTrue(MuteRules.of(listOf("   ", "https://", "www.")).isEmpty)
+        for (s in stories) {
+            assertFalse(isMuted(s, emptyList()))
+            assertFalse(isMuted(s, listOf("   ", "https://")))
+        }
+
+        // Caching reuses the prepared MuteRules instance for equal lists.
+        val first = MuteRules.of(listOf("ai", "example.com"))
+        val second = MuteRules.of(listOf("ai", "example.com"))
+        assertTrue(first === second)
+    }
+
+    /** Reference implementation of the original per-story regex matching logic. */
+    private fun legacyIsMuted(
+        title: String,
+        blurb: String,
+        url: String,
+        domain: String,
+        muted: List<String>,
+    ): Boolean {
+        if (muted.isEmpty()) return false
+        fun cleanHost(host: String) = host.trim().lowercase().removePrefix("www.").trim('.')
+        fun hostFromUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || "://" !in trimmed) return ""
+            var auth = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+            if ('@' in auth) auth = auth.substringAfterLast('@')
+            return auth.substringBefore(':')
+        }
+        fun ghRepo(rawUrl: String): String {
+            if (cleanHost(hostFromUrl(rawUrl)) != "github.com") return ""
+            val path = rawUrl.trim().substringAfter("://").substringAfter('/', "").substringBefore('?').substringBefore('#')
+            val parts = path.split('/').filter { it.isNotEmpty() }
+            return if (parts.size < 2) "" else "${parts[0]}/${parts[1]}"
+        }
+        fun norm(s: String) = s.lowercase().replace(Regex("\\s+"), " ").trim()
+        fun wordChar(c: Char) = c.isLetterOrDigit() || c == '_'
+        fun hasPhrase(haystack: String, needle: String): Boolean {
+            if (haystack.isEmpty() || needle.isEmpty()) return false
+            var idx = haystack.indexOf(needle)
+            while (idx >= 0) {
+                val end = idx + needle.length
+                if ((idx == 0 || !wordChar(haystack[idx - 1])) &&
+                    (end == haystack.length || !wordChar(haystack[end]))
+                ) {
+                    return true
+                }
+                idx = haystack.indexOf(needle, idx + 1)
+            }
+            return false
+        }
+        fun matchDom(host: String, entry: String) = host.isNotEmpty() && (host == entry || host.endsWith(".$entry"))
+
+        val storyDomain = cleanHost(domain)
+        val urlHost = cleanHost(hostFromUrl(url))
+        val titleNorm = norm(title)
+        val blurbNorm = norm(blurb)
+        val repoNorm = ghRepo(url).lowercase()
+
+        for (raw in muted) {
+            val entry = normalizeMute(raw) ?: continue
+            if ('.' in entry && ' ' !in entry) {
+                if (matchDom(storyDomain, entry) || matchDom(urlHost, entry) || hasPhrase(titleNorm, entry)) {
+                    return true
+                }
+            } else {
+                if (hasPhrase(titleNorm, entry) || hasPhrase(blurbNorm, entry) || hasPhrase(repoNorm, entry)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }

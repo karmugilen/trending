@@ -14,7 +14,7 @@ fun normalizeMute(text: String): String? {
     val trimmed = text.trim().lowercase()
     if (trimmed.isEmpty()) return null
 
-    var s = trimmed.replace(Regex("\\s+"), " ")
+    var s = collapseAsciiSpaces(trimmed)
     val hasScheme = s.contains("://")
     val noSpaces = ' ' !in s
     val startsWww = noSpaces && s.startsWith("www.")
@@ -34,6 +34,123 @@ fun normalizeMute(text: String): String? {
     }
 
     return s.ifBlank { null }
+}
+
+/**
+ * Pre-normalized mute rules prepared once per list so filtering hundreds of stories
+ * does not repeat entry normalization or regex compilation.
+ */
+class MuteRules private constructor(
+    internal val domainEntries: List<String>,
+    internal val phraseEntries: List<String>,
+) {
+    val isEmpty: Boolean get() = domainEntries.isEmpty() && phraseEntries.isEmpty()
+
+    fun matches(story: Story): Boolean = matchesFields(
+        title = story.title,
+        blurb = story.blurb,
+        url = story.url,
+        domain = story.domain,
+    )
+
+    fun matches(alert: Alert): Boolean = matchesFields(
+        title = alert.title,
+        blurb = alert.blurb,
+        url = alert.url,
+        domain = "",
+    )
+
+    private fun matchesFields(
+        title: String,
+        blurb: String,
+        url: String,
+        domain: String,
+    ): Boolean {
+        if (isEmpty) return false
+
+        if (domainEntries.isNotEmpty()) {
+            val storyDomain = cleanHost(domain)
+            val urlHost = cleanHost(hostFromUrl(url))
+            if (storyDomain.isNotEmpty() || urlHost.isNotEmpty()) {
+                for (entry in domainEntries) {
+                    if (matchesDomain(storyDomain, entry) || matchesDomain(urlHost, entry)) {
+                        return true
+                    }
+                }
+            }
+        }
+
+        val titleNorm = normalizeSpaces(title.lowercase())
+        if (domainEntries.isNotEmpty() && titleNorm.isNotEmpty()) {
+            for (entry in domainEntries) {
+                if (containsWholePhrase(titleNorm, entry)) return true
+            }
+        }
+
+        if (phraseEntries.isEmpty()) return false
+
+        if (titleNorm.isNotEmpty()) {
+            for (entry in phraseEntries) {
+                if (containsWholePhrase(titleNorm, entry)) return true
+            }
+        }
+
+        val blurbNorm = normalizeSpaces(blurb.lowercase())
+        if (blurbNorm.isNotEmpty()) {
+            for (entry in phraseEntries) {
+                if (containsWholePhrase(blurbNorm, entry)) return true
+            }
+        }
+
+        val repoNorm = githubRepoFromUrl(url).lowercase()
+        if (repoNorm.isNotEmpty()) {
+            for (entry in phraseEntries) {
+                if (containsWholePhrase(repoNorm, entry)) return true
+            }
+        }
+        return false
+    }
+
+    companion object {
+        val EMPTY = MuteRules(emptyList(), emptyList())
+
+        private val cacheLock = Any()
+        @Volatile private var cachedSource: List<String>? = null
+        @Volatile private var cachedRules: MuteRules = EMPTY
+
+        /** Prepare rules once for [muted], reusing the cached instance when the list is unchanged. */
+        fun of(muted: List<String>): MuteRules {
+            if (muted.isEmpty()) return EMPTY
+            val prevSource = cachedSource
+            val prevRules = cachedRules
+            if (prevSource != null && (prevSource === muted || prevSource == muted)) {
+                return prevRules
+            }
+            val compiled = compile(muted)
+            synchronized(cacheLock) {
+                cachedSource = muted.toList()
+                cachedRules = compiled
+            }
+            return compiled
+        }
+
+        /** Compile [muted] without touching the cache. */
+        fun compile(muted: List<String>): MuteRules {
+            if (muted.isEmpty()) return EMPTY
+            val domains = LinkedHashSet<String>()
+            val phrases = LinkedHashSet<String>()
+            for (raw in muted) {
+                val entry = normalizeMute(raw) ?: continue
+                if ('.' in entry && ' ' !in entry) {
+                    domains.add(entry)
+                } else {
+                    phrases.add(entry)
+                }
+            }
+            if (domains.isEmpty() && phrases.isEmpty()) return EMPTY
+            return MuteRules(domains.toList(), phrases.toList())
+        }
+    }
 }
 
 /** Prepend a normalized mute entry when new; caps at [max]. */
@@ -62,59 +179,15 @@ fun removeMute(current: List<String>, entry: String): List<String> {
  * - Any other entry matches whole words or phrases in the title, blurb, or repo name,
  *   ignoring case.
  */
-fun isMuted(story: Story, muted: List<String>): Boolean =
-    isMutedFields(
-        title = story.title,
-        blurb = story.blurb,
-        url = story.url,
-        domain = story.domain,
-        muted = muted,
-    )
+fun isMuted(story: Story, muted: List<String>): Boolean {
+    if (muted.isEmpty()) return false
+    return MuteRules.of(muted).matches(story)
+}
 
 /** True when [alert] matches any entry in [muted]. */
-fun isMuted(alert: Alert, muted: List<String>): Boolean =
-    isMutedFields(
-        title = alert.title,
-        blurb = alert.blurb,
-        url = alert.url,
-        domain = "",
-        muted = muted,
-    )
-
-private fun isMutedFields(
-    title: String,
-    blurb: String,
-    url: String,
-    domain: String,
-    muted: List<String>,
-): Boolean {
+fun isMuted(alert: Alert, muted: List<String>): Boolean {
     if (muted.isEmpty()) return false
-    val storyDomain = cleanHost(domain)
-    val urlHost = cleanHost(hostFromUrl(url))
-    val repoName = githubRepoFromUrl(url)
-    val titleNorm = normalizeSpaces(title.lowercase())
-    val blurbNorm = normalizeSpaces(blurb.lowercase())
-    val repoNorm = repoName.lowercase()
-
-    for (raw in muted) {
-        val entry = normalizeMute(raw) ?: continue
-        if ('.' in entry && ' ' !in entry) {
-            if (matchesDomain(storyDomain, entry) ||
-                matchesDomain(urlHost, entry) ||
-                containsWholePhrase(titleNorm, entry)
-            ) {
-                return true
-            }
-        } else {
-            if (containsWholePhrase(titleNorm, entry) ||
-                containsWholePhrase(blurbNorm, entry) ||
-                containsWholePhrase(repoNorm, entry)
-            ) {
-                return true
-            }
-        }
-    }
-    return false
+    return MuteRules.of(muted).matches(alert)
 }
 
 /**
@@ -127,14 +200,15 @@ fun filterFeed(
     limit: Int,
     seen: Set<String> = emptySet(),
 ): Feed {
-    if (muted.isEmpty()) return feed
+    val rules = MuteRules.of(muted)
+    if (rules.isEmpty) return feed
     val visible = ArrayList<Story>(feed.shown.size)
     var dropSec = 0
     var dropInt = 0
     var dropRising = 0
     var dropUnread = 0
     for (story in feed.shown) {
-        if (isMuted(story, muted)) {
+        if (rules.matches(story)) {
             if (story.has(Flags.SECURITY)) dropSec++
             if (story.has(Flags.INTEREST)) dropInt++
             if (story.has(Flags.RISING)) dropRising++
@@ -172,21 +246,23 @@ fun filterFeed(
 
 /** Remove muted stories from every section of a Radar [Briefing]. */
 fun filterBriefing(briefing: Briefing, muted: List<String>): Briefing {
-    if (muted.isEmpty()) return briefing
+    val rules = MuteRules.of(muted)
+    if (rules.isEmpty) return briefing
     return briefing.copy(
-        brokeOut = briefing.brokeOut.filterNot { isMuted(it, muted) },
-        affectsYou = briefing.affectsYou.filterNot { isMuted(it, muted) },
-        crossSource = briefing.crossSource.filterNot { isMuted(it, muted) },
-        forYou = briefing.forYou.filterNot { isMuted(it, muted) },
+        brokeOut = briefing.brokeOut.filterNot(rules::matches),
+        affectsYou = briefing.affectsYou.filterNot(rules::matches),
+        crossSource = briefing.crossSource.filterNot(rules::matches),
+        forYou = briefing.forYou.filterNot(rules::matches),
     )
 }
 
 /** Remove muted items from a Wikipedia [WorldFeed]. */
 fun filterWorldFeed(feed: WorldFeed, muted: List<String>): WorldFeed {
-    if (muted.isEmpty()) return feed
+    val rules = MuteRules.of(muted)
+    if (rules.isEmpty) return feed
     return feed.copy(
-        news = feed.news.filterNot { isMuted(it.toStory(), muted) },
-        mostRead = feed.mostRead.filterNot { isMuted(it.toStory(), muted) },
+        news = feed.news.filterNot { rules.matches(it.toStory()) },
+        mostRead = feed.mostRead.filterNot { rules.matches(it.toStory()) },
     )
 }
 
@@ -216,9 +292,31 @@ private fun githubRepoFromUrl(url: String): String {
     return "${parts[0]}/${parts[1]}"
 }
 
+private fun isAsciiSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+
+private fun collapseAsciiSpaces(text: String): String {
+    if (text.isEmpty()) return ""
+    val sb = StringBuilder(text.length)
+    var prevSpace = false
+    for (i in 0 until text.length) {
+        val c = text[i]
+        if (isAsciiSpace(c)) {
+            if (!prevSpace) {
+                sb.append(' ')
+                prevSpace = true
+            }
+        } else {
+            sb.append(c)
+            prevSpace = false
+        }
+    }
+    return sb.toString()
+}
+
 private fun normalizeSpaces(text: String): String {
     if (text.isEmpty()) return ""
-    return text.replace(Regex("\\s+"), " ").trim()
+    return collapseAsciiSpaces(text).trim()
 }
 
 private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
