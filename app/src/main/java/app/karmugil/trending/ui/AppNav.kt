@@ -1,10 +1,10 @@
 package app.karmugil.trending.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -35,14 +34,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -54,6 +58,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.karmugil.trending.ui.motion.HapticKind
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.MotionSpecs
+import app.karmugil.trending.ui.motion.NavSpreadDots
+import app.karmugil.trending.ui.motion.ScreenFadeThroughContainer
+import app.karmugil.trending.ui.motion.pressScale
+import app.karmugil.trending.ui.motion.rememberHapticFeedback
 
 /** Top-level destinations in the bottom bar / side rail. */
 enum class AppTab(val label: String) {
@@ -67,7 +78,9 @@ val AppNavWideBreakpoint: Dp = 700.dp
 
 /**
  * Adaptive navigation chrome: slim 3-item bottom bar on phones and a side rail at 700dp+.
- * Supplies [bottomBarPadding] to [content] so scrollable pages never hide behind the bar.
+ * Supplies [bottomBarPadding] to [content] so scrollable pages never hide behind the bar,
+ * and transitions between tabs with a fast ~200ms fade-through + subtle directional slide
+ * that never blocks touch.
  */
 @Composable
 fun AppNavShell(
@@ -76,6 +89,26 @@ fun AppNavShell(
     content: @Composable (bottomBarPadding: Dp) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val performHaptic = rememberHapticFeedback()
+
+    // Track travel direction so screen switches slide subtly in the direction of the tapped tab.
+    // Compute from the previous ordinal, then publish the update in SideEffect so composition
+    // never writes mutable state (which would schedule an extra recomposition).
+    val previousOrdinal = remember { mutableIntStateOf(selected.ordinal) }
+    val direction = when {
+        selected.ordinal > previousOrdinal.intValue -> 1
+        selected.ordinal < previousOrdinal.intValue -> -1
+        else -> 0
+    }
+    SideEffect { previousOrdinal.intValue = selected.ordinal }
+
+    val handleSelect: (AppTab) -> Unit = remember(onSelect, performHaptic) {
+        { next ->
+            performHaptic(HapticKind.TAB_CHANGE)
+            onSelect(next)
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -87,9 +120,14 @@ fun AppNavShell(
             Row(Modifier.fillMaxSize()) {
                 AppNavRail(
                     selected = selected,
-                    onSelect = onSelect,
+                    onSelect = handleSelect,
                 )
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                ScreenFadeThroughContainer(
+                    targetKey = selected,
+                    direction = direction,
+                    vertical = true,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
                     // Wide screens use the side rail; pass the plain system nav inset.
                     content(navBottom)
                 }
@@ -98,11 +136,18 @@ fun AppNavShell(
             val density = LocalDensity.current
             var barTotalHeight by remember { mutableStateOf(AppNavBarMinHeight + navBottom) }
             Box(Modifier.fillMaxSize()) {
-                // Bottom bar height already includes the system navigation bar inset.
-                content(barTotalHeight)
+                ScreenFadeThroughContainer(
+                    targetKey = selected,
+                    direction = direction,
+                    vertical = false,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    // Bottom bar height already includes the system navigation bar inset.
+                    content(barTotalHeight)
+                }
                 AppNavBar(
                     selected = selected,
-                    onSelect = onSelect,
+                    onSelect = handleSelect,
                     onMeasuredTotalHeight = { px ->
                         val dp = with(density) { px.toDp() }
                         if (dp >= AppNavBarMinHeight) barTotalHeight = dp
@@ -127,7 +172,7 @@ private fun AppNavBar(
             .fillMaxWidth()
             .onSizeChanged { onMeasuredTotalHeight(it.height) },
         color = colors.surfaceContainerLow,
-        tonalElevation = 2.dp,
+        tonalElevation = 1.dp,
     ) {
         Column(
             modifier = Modifier
@@ -142,7 +187,7 @@ private fun AppNavBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = AppNavBarMinHeight)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = TrendingSpacing.xs, vertical = TrendingSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (tab in AppTab.entries) {
@@ -178,7 +223,7 @@ private fun AppNavRail(
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .width(84.dp)
-                    .padding(vertical = 16.dp, horizontal = 4.dp),
+                    .padding(vertical = TrendingSpacing.lg, horizontal = TrendingSpacing.xs),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -207,17 +252,47 @@ private fun AppNavItem(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tint = if (selected) colors.primary else colors.onSurfaceVariant
+    val accents = LocalTrendingAccents.current
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val tint by animateColorAsState(
+        targetValue = if (selected) accents.active else colors.onSurfaceVariant,
+        animationSpec = MotionSpecs.tweenOrSnap(MotionDuration.Quick, reduceMotion),
+        label = "navTint",
+    )
+
+    val iconPop = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(selected, reduceMotion) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
+        if (reduceMotion || !selected) {
+            iconPop.snapTo(1f)
+            return@LaunchedEffect
+        }
+        iconPop.snapTo(0.88f)
+        iconPop.animateTo(1f, MotionSpecs.popSpring(reduceMotion = false))
+    }
 
     Column(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(TrendingCorners.chip)
+            .pressScale(interactionSource, pressedScale = 0.92f)
             .semantics(mergeDescendants = true) {
                 this.selected = selected
                 this.contentDescription = tab.label
             }
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = accents.active),
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = TrendingSpacing.xs, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -225,7 +300,13 @@ private fun AppNavItem(
             imageVector = navIconFor(tab, selected),
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    val s = iconPop.value
+                    scaleX = s
+                    scaleY = s
+                },
         )
         Text(
             text = tab.label,
@@ -235,29 +316,7 @@ private fun AppNavItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        NavDotRow(active = selected)
-    }
-}
-
-/** Small row of dots marking the selected navigation destination instead of a heavy pill. */
-@Composable
-private fun NavDotRow(active: Boolean) {
-    val reduceMotion = LocalReduceMotion.current
-    val alpha by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160),
-        label = "navDots",
-    )
-    val color = MaterialTheme.colorScheme.primary
-    Canvas(modifier = Modifier.width(20.dp).height(4.dp)) {
-        if (alpha <= 0.01f) return@Canvas
-        val r = 1.6.dp.toPx()
-        val cy = size.height / 2f
-        val cx = size.width / 2f
-        val gap = 6.dp.toPx()
-        drawCircle(color.copy(alpha = alpha * 0.55f), r * 0.85f, Offset(cx - gap, cy))
-        drawCircle(color.copy(alpha = alpha), r, Offset(cx, cy))
-        drawCircle(color.copy(alpha = alpha * 0.55f), r * 0.85f, Offset(cx + gap, cy))
+        NavSpreadDots(active = selected, color = accents.active)
     }
 }
 

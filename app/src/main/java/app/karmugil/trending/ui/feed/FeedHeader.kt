@@ -1,23 +1,25 @@
 package app.karmugil.trending.ui.feed
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,9 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,11 +71,21 @@ import app.karmugil.trending.logic.FeedCatalog
 import app.karmugil.trending.logic.FeedSummary
 import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.ReadProgress
-import app.karmugil.trending.logic.Source
 import app.karmugil.trending.ui.AppIcons
 import app.karmugil.trending.ui.DotLoadingLine
 import app.karmugil.trending.ui.DotProgress
+import app.karmugil.trending.ui.LocalReduceMotion
+import app.karmugil.trending.ui.LocalTrendingAccents
 import app.karmugil.trending.ui.TrendingActions
+import app.karmugil.trending.ui.TrendingCorners
+import app.karmugil.trending.ui.TrendingSpacing
+import app.karmugil.trending.ui.motion.FlowingTabDotTrack
+import app.karmugil.trending.ui.motion.HapticKind
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.MotionSpecs
+import app.karmugil.trending.ui.motion.TabSpan
+import app.karmugil.trending.ui.motion.pressScale
+import app.karmugil.trending.ui.motion.rememberHapticFeedback
 
 /**
  * Slim top line: title and status on the left, Search and Filters on the right.
@@ -92,9 +108,19 @@ internal fun FeedTopBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val reduceMotion = LocalReduceMotion.current
+    val performHaptic = rememberHapticFeedback()
+    val feedAccent by animateColorAsState(
+        targetValue = accents.forFeed(ui.feedId),
+        animationSpec = MotionSpecs.tweenOrSnap(MotionDuration.Quick, reduceMotion),
+        label = "topBarAccent",
+    )
+
     if (searching) {
         FeedSearchBar(
             query = ui.query,
+            accentColor = feedAccent,
             onQuery = actions.onQuery,
             onClose = onCloseSearch,
             modifier = modifier,
@@ -104,21 +130,31 @@ internal fun FeedTopBar(
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+            .padding(start = TrendingSpacing.lg, end = 6.dp, top = 6.dp, bottom = TrendingSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            Text(
-                "Trending",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TrendingSpacing.sm),
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .background(feedAccent, CircleShape),
+                )
+                Text(
+                    "Trending",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 statusLine(ui),
                 style = MaterialTheme.typography.bodySmall,
@@ -129,7 +165,12 @@ internal fun FeedTopBar(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!ui.world) {
-                IconButton(onClick = { buzz(); onSearch() }) {
+                val searchInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = { performHaptic(HapticKind.TAP); onSearch() },
+                    interactionSource = searchInteraction,
+                    modifier = Modifier.pressScale(searchInteraction, pressedScale = 0.90f),
+                ) {
                     Icon(
                         Icons.Filled.Search,
                         contentDescription = "Search",
@@ -139,8 +180,18 @@ internal fun FeedTopBar(
                 }
             }
             if (showFilterButton && !ui.world) {
+                val filterInteraction = remember { MutableInteractionSource() }
+                val filterTint by animateColorAsState(
+                    targetValue = if (activeFilterCount > 0) feedAccent else colors.onSurfaceVariant,
+                    animationSpec = MotionSpecs.tweenOrSnap(MotionDuration.Quick, reduceMotion),
+                    label = "filterTint",
+                )
                 Box(contentAlignment = Alignment.Center) {
-                    IconButton(onClick = { buzz(); onOpenFilters() }) {
+                    IconButton(
+                        onClick = { performHaptic(HapticKind.TAP); onOpenFilters() },
+                        interactionSource = filterInteraction,
+                        modifier = Modifier.pressScale(filterInteraction, pressedScale = 0.90f),
+                    ) {
                         Icon(
                             AppIcons.Tune,
                             contentDescription = if (activeFilterCount > 0) {
@@ -148,7 +199,7 @@ internal fun FeedTopBar(
                             } else {
                                 "Filters"
                             },
-                            tint = if (activeFilterCount > 0) colors.primary else colors.onSurfaceVariant,
+                            tint = filterTint,
                             modifier = Modifier.size(21.dp),
                         )
                     }
@@ -158,15 +209,20 @@ internal fun FeedTopBar(
                                 .align(Alignment.TopEnd)
                                 .padding(top = 10.dp, end = 10.dp)
                                 .size(7.dp)
-                                .background(colors.primary, CircleShape),
+                                .background(feedAccent, CircleShape),
                         )
                     }
                 }
             }
             if (showOverflow) {
                 var menuOpen by remember { mutableStateOf(false) }
+                val moreInteraction = remember { MutableInteractionSource() }
                 Box {
-                    IconButton(onClick = { buzz(); menuOpen = true }) {
+                    IconButton(
+                        onClick = { performHaptic(HapticKind.TAP); menuOpen = true },
+                        interactionSource = moreInteraction,
+                        modifier = Modifier.pressScale(moreInteraction, pressedScale = 0.90f),
+                    ) {
                         Icon(
                             Icons.Filled.MoreVert,
                             contentDescription = "More",
@@ -189,7 +245,7 @@ internal fun FeedTopBar(
                                 Icon(
                                     Icons.Filled.Notifications,
                                     contentDescription = null,
-                                    tint = if (notifying) colors.primary else colors.onSurfaceVariant,
+                                    tint = if (notifying) accents.active else colors.onSurfaceVariant,
                                 )
                             },
                             onClick = { menuOpen = false; buzz(); actions.onNotificationSettings() },
@@ -209,6 +265,7 @@ internal fun FeedTopBar(
 @Composable
 private fun FeedSearchBar(
     query: String,
+    accentColor: Color,
     onQuery: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -216,19 +273,27 @@ private fun FeedSearchBar(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = MaterialTheme.colorScheme
+    val backInteraction = remember { MutableInteractionSource() }
+    val clearInteraction = remember { MutableInteractionSource() }
+
     LaunchedEffect(Unit) { focus.requestFocus() }
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainer,
+            .padding(horizontal = TrendingSpacing.md, vertical = 6.dp),
+        shape = TrendingCorners.card,
+        color = colors.surfaceContainerHigh,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            Modifier.fillMaxWidth().padding(horizontal = TrendingSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = onClose,
+                interactionSource = backInteraction,
+                modifier = Modifier.pressScale(backInteraction, pressedScale = 0.90f),
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
             }
             TextField(
@@ -244,10 +309,15 @@ private fun FeedSearchBar(
                     unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
+                    cursorColor = accentColor,
                 ),
             )
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQuery("") }) {
+                IconButton(
+                    onClick = { onQuery("") },
+                    interactionSource = clearInteraction,
+                    modifier = Modifier.pressScale(clearInteraction, pressedScale = 0.90f),
+                ) {
                     Icon(Icons.Filled.Close, contentDescription = "Clear search")
                 }
             }
@@ -256,8 +326,9 @@ private fun FeedSearchBar(
 }
 
 /**
- * Sticky second header line: plain scrollable text tabs with a row of dots under
- * the selected tab, a trailing summary pill that opens filters, and [DotLoadingLine].
+ * Sticky second header line: plain scrollable text tabs with underline dots that flow
+ * smoothly to the newly tapped tab in each feed's own accent colour, a trailing summary
+ * pill that opens filters, and [DotLoadingLine].
  */
 @Composable
 internal fun FeedStickyTabs(
@@ -266,13 +337,22 @@ internal fun FeedStickyTabs(
     summary: FeedSummary,
     loading: Boolean,
     showSummaryPill: Boolean,
-    buzz: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") buzz: () -> Unit,
     actions: TrendingActions,
     onOpenFilters: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
     val visibleFeeds = remember(feedVisibility) { FeedCatalog.visible(feedVisibility) }
+    val selectedIndex = visibleFeeds.indexOf(ui.feedId).coerceAtLeast(0)
+    val activeFeedAccent = accents.forFeed(ui.feedId)
+
+    // Store measured horizontal bounds for each visible tab so dots flow cleanly between them.
+    val tabSpans = remember(visibleFeeds) {
+        mutableStateListOf<TabSpan?>().apply { repeat(visibleFeeds.size) { add(null) } }
+    }
 
     Column(
         modifier
@@ -282,26 +362,48 @@ internal fun FeedStickyTabs(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                .padding(start = TrendingSpacing.sm, end = TrendingSpacing.md, top = TrendingSpacing.xxs, bottom = TrendingSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(TrendingSpacing.sm),
         ) {
-            Row(
+            Box(
                 Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (id in visibleFeeds) {
-                    val isSelected = ui.feedId == id
-                    FeedTextTab(
-                        label = id.chipLabel,
-                        isSelected = isSelected,
-                        onClick = {
-                            buzz()
-                            actions.onFeed(id)
-                        },
+                Column(Modifier.width(IntrinsicSize.Max)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(TrendingSpacing.xxs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        visibleFeeds.forEachIndexed { index, id ->
+                            val isSelected = ui.feedId == id
+                            FeedTextTab(
+                                label = id.chipLabel,
+                                isSelected = isSelected,
+                                accentColor = accents.forFeed(id),
+                                onClick = {
+                                    performHaptic(HapticKind.TAB_CHANGE)
+                                    actions.onFeed(id)
+                                },
+                                modifier = Modifier.onPlaced { coords ->
+                                    val left = coords.positionInParent().x
+                                    val right = left + coords.size.width
+                                    val span = TabSpan(left, right)
+                                    if (index < tabSpans.size && tabSpans[index] != span) {
+                                        tabSpans[index] = span
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    FlowingTabDotTrack(
+                        selectedIndex = selectedIndex,
+                        spans = tabSpans.toList(),
+                        color = activeFeedAccent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
                     )
                 }
             }
@@ -309,14 +411,17 @@ internal fun FeedStickyTabs(
                 ViewSummaryPill(
                     text = summary.text,
                     activeCount = summary.activeFilterCount,
+                    accentColor = activeFeedAccent,
+                    containerColor = accents.containerForFeed(ui.feedId),
+                    onContainerColor = accents.onContainerForFeed(ui.feedId),
                     onClick = {
-                        buzz()
+                        performHaptic(HapticKind.TAP)
                         onOpenFilters()
                     },
                 )
             }
         }
-        DotLoadingLine(active = loading)
+        DotLoadingLine(active = loading, color = activeFeedAccent)
         HorizontalDivider(
             color = colors.outlineVariant.copy(alpha = 0.35f),
             thickness = 0.5.dp,
@@ -328,41 +433,41 @@ internal fun FeedStickyTabs(
 private fun FeedTextTab(
     label: String,
     isSelected: Boolean,
+    accentColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val dotColor = colors.primary
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Tab, onClick = onClick)
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val labelColor by animateColorAsState(
+        targetValue = if (isSelected) accentColor else colors.onSurfaceVariant,
+        animationSpec = MotionSpecs.tweenOrSnap(MotionDuration.Quick, reduceMotion),
+        label = "feedTabColor",
+    )
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(TrendingCorners.chip)
+            .pressScale(interactionSource, pressedScale = 0.93f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = accentColor),
+                role = Role.Tab,
+                onClick = onClick,
+            )
             .semantics { selected = isSelected }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(horizontal = TrendingSpacing.md, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = if (isSelected) colors.onBackground else colors.onSurfaceVariant,
+            color = labelColor,
             maxLines = 1,
         )
-        Canvas(Modifier.width(22.dp).height(4.dp)) {
-            if (!isSelected) return@Canvas
-            val count = 5
-            val step = size.width / count
-            val cy = size.height / 2f
-            for (i in 0 until count) {
-                val centerBias = 1f - kotlin.math.abs(i - 2f) * 0.18f
-                val r = 1.45.dp.toPx() * centerBias
-                drawCircle(
-                    color = dotColor.copy(alpha = 0.55f + 0.45f * centerBias),
-                    radius = r,
-                    center = Offset((i + 0.5f) * step, cy),
-                )
-            }
-        }
     }
 }
 
@@ -370,10 +475,37 @@ private fun FeedTextTab(
 private fun ViewSummaryPill(
     text: String,
     activeCount: Int,
+    accentColor: Color,
+    containerColor: Color,
+    onContainerColor: Color,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
     val highlighted = activeCount > 0
+    val colorSpec = MotionSpecs.tweenOrSnap<Color>(MotionDuration.Quick, reduceMotion)
+
+    val bg by animateColorAsState(
+        targetValue = if (highlighted) containerColor else colors.surfaceContainerHigh,
+        animationSpec = colorSpec,
+        label = "pillBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (highlighted) onContainerColor else colors.onSurfaceVariant,
+        animationSpec = colorSpec,
+        label = "pillFg",
+    )
+    val badgePop = remember { Animatable(1f) }
+    LaunchedEffect(activeCount, reduceMotion) {
+        if (reduceMotion || activeCount <= 0) {
+            badgePop.snapTo(1f)
+            return@LaunchedEffect
+        }
+        badgePop.snapTo(0.8f)
+        badgePop.animateTo(1f, MotionSpecs.popSpring(reduceMotion = false))
+    }
+
     val description = if (highlighted) {
         "$text, $activeCount active ${if (activeCount == 1) "filter" else "filters"}, open filters"
     } else {
@@ -381,10 +513,13 @@ private fun ViewSummaryPill(
     }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = if (highlighted) colors.secondaryContainer else colors.surfaceContainerHigh,
+        interactionSource = interactionSource,
+        shape = TrendingCorners.pill,
+        color = bg,
+        border = if (highlighted) BorderStroke(0.85.dp, accentColor.copy(alpha = 0.48f)) else null,
         modifier = Modifier
-            .widthIn(max = 180.dp)
+            .widthIn(max = 184.dp)
+            .pressScale(interactionSource, pressedScale = 0.94f)
             .semantics { contentDescription = description },
     ) {
         Row(
@@ -396,15 +531,20 @@ private fun ViewSummaryPill(
                 text,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
-                color = if (highlighted) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (highlighted) {
                 Box(
                     Modifier
-                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                        .background(colors.primary, CircleShape)
+                        .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
+                        .graphicsLayer {
+                            val s = badgePop.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .background(accentColor, CircleShape)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -412,7 +552,7 @@ private fun ViewSummaryPill(
                         "$activeCount",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = colors.onPrimary,
+                        color = if (LocalTrendingAccents.current.isDark) Color(0xFF14100C) else Color.White,
                         maxLines = 1,
                     )
                 }
@@ -423,7 +563,8 @@ private fun ViewSummaryPill(
 
 /**
  * Slim single-line catch-up row at the top of the story list.
- * Uses [DotProgress] to reflect unread progress truthfully from [TrendingUi].
+ * Uses [DotProgress] to reflect unread progress truthfully from [TrendingUi],
+ * tinted with the active feed's accent colour.
  */
 @Composable
 internal fun CatchUpRow(
@@ -434,7 +575,11 @@ internal fun CatchUpRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val feedAccent = accents.forFeed(ui.feedId)
+    val performHaptic = rememberHapticFeedback()
     val feed = ui.feed
+
     Row(
         modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -450,22 +595,29 @@ internal fun CatchUpRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                val clearInteraction = remember { MutableInteractionSource() }
                 Text(
                     "Clear",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.primary,
+                    color = feedAccent,
                     maxLines = 1,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onClearSearch)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .clip(TrendingCorners.small)
+                        .pressScale(clearInteraction, pressedScale = 0.93f)
+                        .clickable(
+                            interactionSource = clearInteraction,
+                            indication = ripple(color = feedAccent),
+                            onClick = { performHaptic(HapticKind.TAP); onClearSearch() },
+                        )
+                        .padding(horizontal = 6.dp, vertical = TrendingSpacing.xs),
                 )
             }
             progress.shown > 0 -> {
                 DotProgress(
                     done = progress.read,
                     total = progress.shown,
+                    color = feedAccent,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
@@ -475,16 +627,22 @@ internal fun CatchUpRow(
                     maxLines = 1,
                 )
                 if (ui.narrowed) {
+                    val showAllInteraction = remember { MutableInteractionSource() }
                     Text(
                         "Show all",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
+                        color = feedAccent,
                         maxLines = 1,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onClearNarrowing)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .clip(TrendingCorners.small)
+                            .pressScale(showAllInteraction, pressedScale = 0.93f)
+                            .clickable(
+                                interactionSource = showAllInteraction,
+                                indication = ripple(color = feedAccent),
+                                onClick = { performHaptic(HapticKind.TAP); onClearNarrowing() },
+                            )
+                            .padding(horizontal = 6.dp, vertical = TrendingSpacing.xs),
                     )
                 }
             }

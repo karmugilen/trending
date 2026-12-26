@@ -1,12 +1,16 @@
 package app.karmugil.trending.ui.feed
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,15 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +59,13 @@ import app.karmugil.trending.ui.DotLandscape
 import app.karmugil.trending.ui.DotRadar
 import app.karmugil.trending.ui.DotSkeleton
 import app.karmugil.trending.ui.LocalReduceMotion
+import app.karmugil.trending.ui.LocalTrendingAccents
+import app.karmugil.trending.ui.TrendingCorners
+import app.karmugil.trending.ui.TrendingSpacing
+import app.karmugil.trending.ui.motion.HapticKind
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.pressScale
+import app.karmugil.trending.ui.motion.rememberHapticFeedback
 import kotlinx.coroutines.launch
 
 /** Loading card placeholder backed by [DotSkeleton]. */
@@ -69,14 +77,15 @@ internal fun DotSkeletonCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = TrendingCorners.card,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         DotSkeleton(
             seed = seed,
+            accentColor = LocalTrendingAccents.current.active,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = TrendingSpacing.cardPaddingCompact, vertical = 6.dp)
                 .height(if (compact) 74.dp else 104.dp),
         )
     }
@@ -91,17 +100,20 @@ internal fun StackAdvisoryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val performHaptic = rememberHapticFeedback()
+    val dismissInteraction = remember { MutableInteractionSource() }
+    val openInteraction = remember { MutableInteractionSource() }
     val pkg = story.affectsStack.trim()
     val header = if (pkg.isNotEmpty()) "Security advisory · $pkg" else "Security advisory"
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = TrendingCorners.card,
         color = colors.errorContainer.copy(alpha = 0.24f),
         border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
     ) {
         Column(
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(start = TrendingSpacing.md, end = TrendingSpacing.md, top = 10.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(TrendingSpacing.xs),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -136,15 +148,21 @@ internal fun StackAdvisoryCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    onClick = { performHaptic(HapticKind.TAP); onDismiss() },
+                    interactionSource = dismissInteraction,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .pressScale(dismissInteraction, pressedScale = 0.94f),
                 ) {
                     Text("Dismiss", color = colors.onSurfaceVariant)
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(TrendingSpacing.xs))
                 TextButton(
-                    onClick = onOpen,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    onClick = { performHaptic(HapticKind.TAP); onOpen() },
+                    interactionSource = openInteraction,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .pressScale(openInteraction, pressedScale = 0.94f),
                 ) {
                     Text("Open", color = colors.error, fontWeight = FontWeight.SemiBold)
                 }
@@ -161,13 +179,16 @@ internal fun PartialSourceNote(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
+    val retryInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = TrendingCorners.banner,
         color = colors.surfaceContainerHigh,
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            Modifier.padding(start = TrendingSpacing.md, end = TrendingSpacing.xs, top = TrendingSpacing.xxs, bottom = TrendingSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -179,10 +200,13 @@ internal fun PartialSourceNote(
                 overflow = TextOverflow.Ellipsis,
             )
             TextButton(
-                onClick = onRetry,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                onClick = { performHaptic(HapticKind.REFRESH); onRetry() },
+                interactionSource = retryInteraction,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .pressScale(retryInteraction, pressedScale = 0.94f),
             ) {
-                Text("Retry", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                Text("Retry", color = accents.github, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -194,22 +218,29 @@ internal fun PendingUpdatePill(
     onApply: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        onClick = onApply,
-        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.secondaryContainer,
+        onClick = { performHaptic(HapticKind.REFRESH); onApply() },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .pressScale(interactionSource, pressedScale = 0.97f),
+        shape = TrendingCorners.banner,
+        color = accents.githubContainer,
+        border = BorderStroke(0.85.dp, accents.github.copy(alpha = 0.42f)),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = TrendingSpacing.md, vertical = TrendingSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             Icon(
                 imageVector = AppIcons.Refresh,
                 contentDescription = null,
-                tint = colors.onSecondaryContainer,
+                tint = accents.onGithubContainer,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(6.dp))
@@ -217,7 +248,7 @@ internal fun PendingUpdatePill(
                 text = "More GitHub repos loaded · Tap to update",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.onSecondaryContainer,
+                color = accents.onGithubContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -233,13 +264,16 @@ internal fun TroubleBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
+    val retryInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = TrendingCorners.banner,
         color = colors.surfaceContainerHigh,
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.padding(start = TrendingSpacing.md, end = TrendingSpacing.xs, top = TrendingSpacing.xs, bottom = TrendingSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -248,7 +282,7 @@ internal fun TroubleBanner(
                 tint = colors.error,
                 modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(TrendingSpacing.sm))
             Text(
                 text,
                 Modifier.weight(1f),
@@ -257,8 +291,12 @@ internal fun TroubleBanner(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onRetry) {
-                Text("Retry", color = colors.primary, fontWeight = FontWeight.Bold)
+            TextButton(
+                onClick = { performHaptic(HapticKind.REFRESH); onRetry() },
+                interactionSource = retryInteraction,
+                modifier = Modifier.pressScale(retryInteraction, pressedScale = 0.94f),
+            ) {
+                Text("Retry", color = accents.active, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -269,28 +307,28 @@ internal fun NoticeBanner(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.secondaryContainer,
+        shape = TrendingCorners.banner,
+        color = accents.activeContainer,
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = TrendingSpacing.md, vertical = TrendingSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 AppIcons.TrendingUp,
                 contentDescription = null,
-                tint = colors.onSecondaryContainer,
+                tint = accents.onActiveContainer,
                 modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(TrendingSpacing.sm))
             Text(
                 text,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.onSecondaryContainer,
+                color = accents.onActiveContainer,
             )
         }
     }
@@ -304,19 +342,21 @@ internal fun ErrorState(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val performHaptic = rememberHapticFeedback()
+    val retryInteraction = remember { MutableInteractionSource() }
     Column(
         modifier.fillMaxWidth().padding(vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(TrendingSpacing.md),
     ) {
         DotLandscape(Modifier.fillMaxWidth().height(116.dp))
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = TrendingCorners.banner,
             color = colors.errorContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                Modifier.padding(horizontal = 14.dp, vertical = TrendingSpacing.md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -334,17 +374,24 @@ internal fun ErrorState(
                 )
             }
         }
-        Button(onClick = onRetry) { Text("Try again") }
+        Button(
+            onClick = { performHaptic(HapticKind.REFRESH); onRetry() },
+            interactionSource = retryInteraction,
+            shape = TrendingCorners.chip,
+            modifier = Modifier.pressScale(retryInteraction, pressedScale = 0.95f),
+        ) {
+            Text("Try again")
+        }
     }
 }
 
-/** First-load waiting state (before network response) with a scanning dot scene. */
+/** First-load waiting state (before network response) with a gentle ripple dot scene. */
 @Composable
 internal fun FirstLoadScene(modifier: Modifier = Modifier) {
     Column(
         modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(TrendingSpacing.md),
     ) {
         DotRadar(Modifier.size(120.dp))
         Text(
@@ -356,7 +403,7 @@ internal fun FirstLoadScene(modifier: Modifier = Modifier) {
     }
 }
 
-/** Empty list state with a quiet dot horizon scene and short line of text. */
+/** Empty list state with a quiet dot horizon scene (one-shot gentle ripple) and short text. */
 @Composable
 internal fun EmptyFeedState(
     ui: TrendingUi,
@@ -365,30 +412,50 @@ internal fun EmptyFeedState(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val feedAccent = accents.forFeed(ui.feedId)
+    val performHaptic = rememberHapticFeedback()
     Column(
         modifier.fillMaxWidth().padding(vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DotLandscape(Modifier.fillMaxWidth().height(124.dp))
+        DotLandscape(
+            modifier = Modifier.fillMaxWidth().height(124.dp),
+            accentColor = feedAccent,
+        )
         when {
             ui.query.isNotBlank() -> {
+                val clearInteraction = remember { MutableInteractionSource() }
                 Text(
                     "No matches for “${ui.query.trim()}”",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
                 )
-                TextButton(onClick = onClearSearch) { Text("Clear search") }
+                TextButton(
+                    onClick = { performHaptic(HapticKind.TAP); onClearSearch() },
+                    interactionSource = clearInteraction,
+                    modifier = Modifier.pressScale(clearInteraction, pressedScale = 0.94f),
+                ) {
+                    Text("Clear search", color = feedAccent, fontWeight = FontWeight.SemiBold)
+                }
             }
             ui.narrowed -> {
+                val resetInteraction = remember { MutableInteractionSource() }
                 Text(
                     "Nothing matches these filters",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
                 )
-                TextButton(onClick = onClearNarrowing) { Text("Reset filters") }
+                TextButton(
+                    onClick = { performHaptic(HapticKind.TAP); onClearNarrowing() },
+                    interactionSource = resetInteraction,
+                    modifier = Modifier.pressScale(resetInteraction, pressedScale = 0.94f),
+                ) {
+                    Text("Reset filters", color = feedAccent, fontWeight = FontWeight.SemiBold)
+                }
             }
             else -> {
                 Text(
@@ -409,7 +476,10 @@ internal fun SpikesWordsEmpty(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DotLandscape(Modifier.fillMaxWidth().height(120.dp))
+        DotLandscape(
+            modifier = Modifier.fillMaxWidth().height(120.dp),
+            accentColor = LocalTrendingAccents.current.hn,
+        )
         Text(
             "No repeated words in this window",
             style = MaterialTheme.typography.bodyMedium,
@@ -419,7 +489,7 @@ internal fun SpikesWordsEmpty(modifier: Modifier = Modifier) {
     }
 }
 
-/** Spikes Words board row using only theme colors. */
+/** Spikes Words board row with chromatic accents and 1-frame touch feedback. */
 @Composable
 internal fun SpikesWordRow(
     trend: SpikesWordTrend,
@@ -429,22 +499,29 @@ internal fun SpikesWordRow(
 ) {
     val topic = trend.topic
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
+    val interactionSource = remember { MutableInteractionSource() }
     val move = trend.move
     val moveColor = when {
-        move == null -> colors.tertiary
-        move > 0 -> colors.primary
+        move == null -> accents.badge
+        move > 0 -> accents.positive
         move < 0 -> colors.error
         else -> colors.onSurfaceVariant
     }
     Surface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) colors.secondaryContainer else colors.surfaceContainer,
+        onClick = { performHaptic(HapticKind.TAP); onClick() },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale(interactionSource, pressedScale = 0.975f),
+        shape = TrendingCorners.card,
+        color = if (selected) accents.hnContainer else colors.surfaceContainer,
+        border = if (selected) BorderStroke(1.dp, accents.hn.copy(alpha = 0.55f)) else null,
         tonalElevation = if (selected) 0.dp else 1.dp,
     ) {
         Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.padding(horizontal = 14.dp, vertical = TrendingSpacing.md),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -452,7 +529,7 @@ internal fun SpikesWordRow(
                 "#${trend.rank}",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
-                color = if (selected) colors.onSecondaryContainer else colors.primary,
+                color = if (selected) accents.onHnContainer else accents.hn,
                 modifier = Modifier.widthIn(min = 32.dp),
                 maxLines = 1,
             )
@@ -483,12 +560,12 @@ internal fun SpikesWordRow(
                     }
                 }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TrendingSpacing.xxs)) {
                 Text(
                     topic.word,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                    color = if (selected) accents.onHnContainer else colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -509,13 +586,13 @@ internal fun SpikesWordRow(
                 count = topic.count,
                 lift = topic.lift,
                 fresh = topic.fresh,
-                color = if (selected) colors.onSecondaryContainer else colors.primary,
+                color = if (selected) accents.onHnContainer else accents.hn,
             )
             if (selected) {
                 Icon(
                     Icons.Filled.Check,
                     contentDescription = "Selected",
-                    tint = colors.onSecondaryContainer,
+                    tint = accents.onHnContainer,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -571,19 +648,32 @@ internal fun ScrollToTopButton(
 ) {
     val scope = rememberCoroutineScope()
     val reduceMotion = LocalReduceMotion.current
+    val accents = LocalTrendingAccents.current
+    val performHaptic = rememberHapticFeedback()
+    val interactionSource = remember { MutableInteractionSource() }
     val show by remember { derivedStateOf { listState.firstVisibleItemIndex > 6 } }
+
     AnimatedVisibility(
         visible = show,
-        modifier = modifier.padding(end = if (wide) 24.dp else 16.dp, bottom = bottomPadding + 16.dp),
-        enter = fadeIn() + scaleIn(),
-        exit = fadeOut() + scaleOut(),
+        modifier = modifier.padding(end = if (wide) TrendingSpacing.xxl else TrendingSpacing.lg, bottom = bottomPadding + TrendingSpacing.lg),
+        enter = if (reduceMotion) EnterTransition.None else {
+            fadeIn(tween(MotionDuration.Quick)) + scaleIn(tween(MotionDuration.Quick), initialScale = 0.85f)
+        },
+        exit = if (reduceMotion) ExitTransition.None else {
+            fadeOut(tween(MotionDuration.Quick)) + scaleOut(tween(MotionDuration.Quick), targetScale = 0.85f)
+        },
     ) {
         SmallFloatingActionButton(
             onClick = {
+                performHaptic(HapticKind.TAP)
                 scope.launch {
                     if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
                 }
             },
+            interactionSource = interactionSource,
+            containerColor = accents.activeContainer,
+            contentColor = accents.onActiveContainer,
+            modifier = Modifier.pressScale(interactionSource, pressedScale = 0.90f),
         ) {
             Icon(AppIcons.ArrowUp, contentDescription = "Back to top")
         }
