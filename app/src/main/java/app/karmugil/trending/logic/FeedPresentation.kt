@@ -1,0 +1,304 @@
+package app.karmugil.trending.logic
+
+/**
+ * Pure presentation logic for the feed screen: badge selection, view summary pill,
+ * mute suggestions, read progress, and zero-DB collapsed movers preview.
+ *
+ * Pure JVM (no Android, Compose, or JNI) so unit tests exercise every rule directly.
+ */
+
+enum class BadgeKind {
+    STACK_AFFECTED,
+    SECURITY,
+    BREAKOUT,
+    CROSS_SOURCE,
+    RISING,
+    NEW_AND_TRENDING,
+    INTEREST,
+    SPIKE_SOURCE,
+    SPAM,
+}
+
+data class StoryBadge(
+    val kind: BadgeKind,
+    val label: String,
+    val critical: Boolean = false,
+    val accented: Boolean = false,
+)
+
+/**
+ * Choose badges to show on a story card.
+ *
+ * Compact cards show at most 1 badge from the core priority order:
+ * stack affected -> security -> breakout -> HN + GitHub -> rising.
+ *
+ * Comfortable cards show at most 2 badges, using the same top-5 priority first
+ * and filling remaining slots from secondary tags (New & Trending, interest,
+ * Spikes source, spam).
+ */
+fun storyBadges(
+    story: Story,
+    compact: Boolean,
+    spikeSourceLabel: String? = null,
+    maxCount: Int = if (compact) 1 else 2,
+): List<StoryBadge> {
+    if (maxCount <= 0) return emptyList()
+    val out = ArrayList<StoryBadge>(maxCount)
+
+    fun addIfSpace(badge: StoryBadge): Boolean {
+        if (out.size >= maxCount) return false
+        out.add(badge)
+        return true
+    }
+
+    val stackAffected = story.affectsStack.isNotEmpty() || story.has(Flags.STACK_AFFECTED)
+    if (stackAffected) {
+        val dep = story.affectsStack.trim()
+        val label = if (dep.isNotEmpty()) "Stack: $dep" else "In your stack"
+        addIfSpace(StoryBadge(BadgeKind.STACK_AFFECTED, label, critical = true))
+    }
+
+    if (story.has(Flags.SECURITY)) {
+        val label = story.tag.trim().ifEmpty { "Security" }.replaceFirstChar { it.uppercase() }
+        addIfSpace(StoryBadge(BadgeKind.SECURITY, label, critical = true))
+    }
+
+    if (story.has(Flags.BREAKOUT)) {
+        addIfSpace(StoryBadge(BadgeKind.BREAKOUT, "Breakout", accented = true))
+    }
+
+    if (story.crossSource || story.has(Flags.CROSS_SOURCE)) {
+        addIfSpace(StoryBadge(BadgeKind.CROSS_SOURCE, "HN + GitHub"))
+    }
+
+    if (story.has(Flags.RISING)) {
+        addIfSpace(StoryBadge(BadgeKind.RISING, "Rising", accented = true))
+    }
+
+    if (compact || out.size >= maxCount) return out
+
+    if (story.has(Flags.NEW_AND_TRENDING)) {
+        addIfSpace(StoryBadge(BadgeKind.NEW_AND_TRENDING, "New & Trending"))
+    }
+
+    if (story.has(Flags.INTEREST) && story.matched.isNotBlank()) {
+        addIfSpace(StoryBadge(BadgeKind.INTEREST, story.matched.trim()))
+    }
+
+    if (!spikeSourceLabel.isNullOrBlank()) {
+        addIfSpace(StoryBadge(BadgeKind.SPIKE_SOURCE, spikeSourceLabel))
+    }
+
+    if (story.has(Flags.SPAM)) {
+        addIfSpace(StoryBadge(BadgeKind.SPAM, "Likely spam"))
+    }
+
+    return out
+}
+
+/** True when a story carries a critical signal (stack affected or security). */
+fun isCriticalStory(story: Story): Boolean =
+    story.affectsStack.isNotEmpty() || story.has(Flags.STACK_AFFECTED) || story.has(Flags.SECURITY)
+
+/** Origin label for a merged Spikes story, or null outside Spikes. */
+fun spikeSourceLabelFor(story: Story, spikes: Boolean): String? = when {
+    !spikes -> null
+    story.id.startsWith("gh:trending:") -> "Trending"
+    story.id.startsWith("gh:") -> "New"
+    else -> "HN"
+}
+
+/** Summary pill text and active filter badge count shown beside the feed tabs. */
+data class FeedSummary(
+    val text: String,
+    val activeFilterCount: Int,
+)
+
+fun feedSummary(
+    feedId: FeedId,
+    hours: Int,
+    mode: Mode,
+    filter: Filter,
+    topic: String,
+    lang: String,
+    spikesCreatedWithin: Int,
+    spikesSource: SpikesSource,
+    spikesView: SpikesView,
+): FeedSummary {
+    if (feedId.isWorld) return FeedSummary(text = "", activeFilterCount = 0)
+
+    val activeCount = activeFilterCount(
+        feedId = feedId,
+        filter = filter,
+        topic = topic,
+        lang = lang,
+        spikesSource = spikesSource,
+        spikesView = spikesView,
+    )
+
+    val text = when (feedId) {
+        FeedId.WORLD -> ""
+        FeedId.TRENDSHIFT, FeedId.GH_TRENDING -> periodShortLabel(hours)
+        FeedId.SPIKES -> {
+            val base = "≤${spikesCreatedWithin}h"
+            when {
+                spikesView == SpikesView.WORDS -> "$base · Words"
+                spikesSource != SpikesSource.ALL -> "$base · ${spikesSourceLabel(spikesSource)}"
+                else -> base
+            }
+        }
+        FeedId.HN, FeedId.GH_NEW -> "${hours}h · ${modeShortLabel(mode)}"
+    }
+
+    return FeedSummary(text = text, activeFilterCount = activeCount)
+}
+
+fun activeFilterCount(
+    feedId: FeedId,
+    filter: Filter,
+    topic: String,
+    lang: String,
+    spikesSource: SpikesSource,
+    spikesView: SpikesView,
+): Int {
+    if (feedId.isWorld || feedId.isTrendshift) return 0
+    var count = 0
+    if (filter != Filter.ALL) count++
+    if (topic.isNotBlank()) count++
+    if (lang.isNotBlank() && feedId.slotSource == Source.GH) count++
+    if (feedId.isSpikes) {
+        if (spikesSource != SpikesSource.ALL) count++
+        if (spikesView != SpikesView.STORIES) count++
+    }
+    return count
+}
+
+fun canResetFilters(
+    feedId: FeedId,
+    hours: Int,
+    filter: Filter,
+    topic: String,
+    lang: String,
+    spikesCreatedWithin: Int,
+    spikesSource: SpikesSource,
+    spikesView: SpikesView,
+): Boolean {
+    if (feedId.isWorld) return false
+    if (feedId.isTrendshift) return hours != 1
+    if (activeFilterCount(feedId, filter, topic, lang, spikesSource, spikesView) > 0) return true
+    if (feedId.isSpikes && spikesCreatedWithin != 24) return true
+    return false
+}
+
+private fun periodShortLabel(hours: Int): String = when (hours) {
+    24 -> "Month"
+    6 -> "Week"
+    else -> "Today"
+}
+
+private fun modeShortLabel(mode: Mode): String = when (mode) {
+    Mode.HOT -> "Top"
+    Mode.RISING -> "Rising"
+    Mode.NEW -> "New"
+}
+
+private fun spikesSourceLabel(source: SpikesSource): String = when (source) {
+    SpikesSource.ALL -> "All"
+    SpikesSource.HN -> "HN"
+    SpikesSource.TRENDING -> "Trending"
+    SpikesSource.NEW -> "New"
+}
+
+private val UNMUTABLE_SITES = setOf(
+    "github.com",
+    "news.ycombinator.com",
+)
+
+/** Suggestions for the long-press story sheet's mute actions. */
+data class MuteSuggestions(
+    val site: String?,
+    val topic: String?,
+)
+
+/**
+ * Derive safe "Mute <site>" and "Mute <topic>" candidates for [story].
+ *
+ * Never suggests muting `github.com`, `news.ycombinator.com`, or an empty site.
+ * Topic comes from [interestKeywordFor] and is omitted if identical to the site.
+ */
+fun muteSuggestionsFor(story: Story): MuteSuggestions {
+    val rawSite = story.domain.trim().ifEmpty {
+        if (story.id.startsWith("gh:")) "" else extractUrlHost(story.url)
+    }
+    val site = normalizeMute(rawSite)
+        ?.takeIf { '.' in it && ' ' !in it && it !in UNMUTABLE_SITES }
+
+    val rawTopic = interestKeywordFor(story)?.trim()?.takeIf { it.isNotEmpty() }
+    val topic = rawTopic?.takeUnless { site != null && it.equals(site, ignoreCase = true) }
+
+    return MuteSuggestions(site = site, topic = topic)
+}
+
+private fun extractUrlHost(url: String): String {
+    val trimmed = url.trim()
+    if ("://" !in trimmed) return ""
+    var authority = trimmed.substringAfter("://")
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+    if ('@' in authority) authority = authority.substringAfterLast('@')
+    return authority.substringBefore(':')
+}
+
+/** Catch-up progress counts for the currently displayed stories. */
+data class ReadProgress(
+    val read: Int,
+    val shown: Int,
+)
+
+fun readProgress(shown: List<Story>, seen: Set<String>): ReadProgress {
+    if (shown.isEmpty()) return ReadProgress(read = 0, shown = 0)
+    val uniqueIds = HashSet<String>(shown.size)
+    var read = 0
+    for (story in shown) {
+        if (uniqueIds.add(story.id) && story.id in seen) {
+            read++
+        }
+    }
+    return ReadProgress(read = read, shown = uniqueIds.size)
+}
+
+/** Single-line summary for the collapsed Movers header, built without touching SnapshotStore. */
+data class MoversPreview(
+    val title: String,
+    val delta: Double,
+)
+
+/**
+ * Compute the top mover purely from in-memory [Story] data (no snapshot DB).
+ * Returns null when no mover can be derived without querying the snapshot database.
+ */
+fun collapsedMoversPreview(
+    stories: List<Story>,
+    mode: Mode,
+    nowSec: Long,
+    windowSec: Long,
+    allowEstimate: Boolean,
+): MoversPreview? {
+    if (stories.isEmpty() || windowSec <= 0L) return null
+    val chart = buildMoversOverTime(
+        stories = stories,
+        samplesById = emptyMap(),
+        nowSec = nowSec,
+        windowSec = windowSec,
+        plotLimit = 1,
+        deltaMode = true,
+        allowEstimate = allowEstimate,
+        mode = mode,
+    )
+    val top = chart.series.firstOrNull() ?: return null
+    if (!top.delta.isFinite() || top.delta < 1.0) return null
+    val cleanTitle = top.title.trim()
+    if (cleanTitle.isEmpty()) return null
+    return MoversPreview(title = cleanTitle, delta = top.delta)
+}

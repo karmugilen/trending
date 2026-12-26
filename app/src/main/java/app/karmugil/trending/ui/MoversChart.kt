@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,14 +16,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,15 +42,24 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
+import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
 import app.karmugil.trending.logic.MoversOverTimeChart
+import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.TimedScore
+import app.karmugil.trending.logic.buildMoversOverTime
+import app.karmugil.trending.logic.collapsedMoversPreview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Distinct hues for up to 20 movers — rank 0 is hottest. */
 internal val MoverPalette: List<Color> = listOf(
@@ -79,6 +96,195 @@ internal fun moversChartTitle(mode: Mode): String = when (mode) {
 }
 
 /**
+ * Collapsible Movers section for the feed list.
+ *
+ * Collapsed by default to one slim line ("Movers · top title +171") with a chevron,
+ * performing zero SnapshotStore database reads while collapsed. Only when expanded
+ * does it load snapshots from disk and render the full [MoversChart].
+ */
+@Composable
+internal fun MoversCollapsibleSection(
+    stories: List<Story>,
+    mode: Mode,
+    nowSec: Long,
+    hours: Int,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    deltaMode: Boolean,
+    onDeltaModeChange: (Boolean) -> Unit,
+    allowEstimate: Boolean,
+    selectedId: String?,
+    onSelect: (MoverSeries) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val windowSec = if (hours in 1..168) hours * 3600L else 24L * 3600L
+
+    if (!expanded) {
+        val preview = remember(stories, mode, nowSec / 60, windowSec, allowEstimate) {
+            collapsedMoversPreview(
+                stories = stories,
+                mode = mode,
+                nowSec = nowSec,
+                windowSec = windowSec,
+                allowEstimate = allowEstimate,
+            )
+        }
+        val deltaText = remember(preview?.delta) {
+            preview?.delta?.let { "+${TrendingCore.fmtCompact(it)}" }
+        }
+        CollapsedMoversRow(
+            title = preview?.title,
+            deltaText = deltaText,
+            expanded = false,
+            onClick = { onExpandedChange(true) },
+            modifier = modifier,
+        )
+        return
+    }
+
+    val context = LocalContext.current
+    val samplesById by produceState(
+        initialValue = emptyMap<String, List<TimedScore>>(),
+        stories,
+        nowSec / 60,
+        windowSec,
+    ) {
+        val since = nowSec - windowSec
+        val ids = stories.map { it.id }
+        value = withContext(Dispatchers.IO) {
+            try {
+                SnapshotStore.get(context).samplesForIds(ids, since).mapValues { (_, samples) ->
+                    samples.map { TimedScore(it.t, it.score) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+    }
+    val chart = remember(stories, samplesById, nowSec / 60, windowSec, deltaMode, allowEstimate, mode) {
+        buildMoversOverTime(
+            stories = stories,
+            samplesById = samplesById,
+            nowSec = nowSec,
+            windowSec = windowSec,
+            plotLimit = 5,
+            deltaMode = deltaMode,
+            allowEstimate = allowEstimate,
+            mode = mode,
+        )
+    }
+    if (chart.series.isEmpty()) {
+        CollapsedMoversRow(
+            title = "No mover data yet",
+            deltaText = null,
+            expanded = true,
+            onClick = { onExpandedChange(false) },
+            modifier = modifier,
+        )
+        return
+    }
+    MoversChart(
+        chart = chart,
+        selectedId = selectedId,
+        onSelect = onSelect,
+        deltaMode = deltaMode,
+        onDeltaModeChange = onDeltaModeChange,
+        onCollapse = { onExpandedChange(false) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CollapsedMoversRow(
+    title: String?,
+    deltaText: String?,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val description = buildString {
+        append("Movers")
+        if (!title.isNullOrEmpty()) {
+            append(", ")
+            append(title)
+            if (!deltaText.isNullOrEmpty()) {
+                append(" ")
+                append(deltaText)
+            }
+        }
+        append(if (expanded) ", collapse" else ", expand")
+    }
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = description },
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceContainerLow,
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                AppIcons.TrendingUp,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                "Movers",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+            )
+            if (!title.isNullOrEmpty()) {
+                Text(
+                    "·",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!deltaText.isNullOrEmpty()) {
+                    Text(
+                        deltaText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(if (expanded) 180f else 0f),
+            )
+        }
+    }
+}
+
+/**
  * Multi-series wall-clock overview: score (or change) over a shared window,
  * one legend row per post, tap jumps to that post.
  */
@@ -90,6 +296,7 @@ fun MoversChart(
     deltaMode: Boolean,
     onDeltaModeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onCollapse: (() -> Unit)? = null,
 ) {
     if (chart.series.isEmpty()) return
     val colors = MaterialTheme.colorScheme
@@ -144,6 +351,16 @@ fun MoversChart(
                     )
                 }
                 ModeToggle(deltaMode = deltaMode, onDeltaModeChange = onDeltaModeChange)
+                if (onCollapse != null) {
+                    IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Collapse movers",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp).rotate(180f),
+                        )
+                    }
+                }
             }
 
             val x0 = chart.windowStart.toFloat()
@@ -409,6 +626,7 @@ private fun ModeChip(
         style = MaterialTheme.typography.labelMedium,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+        maxLines = 1,
     )
 }
 
