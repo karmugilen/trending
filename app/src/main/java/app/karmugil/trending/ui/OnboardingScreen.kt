@@ -1,6 +1,9 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 package app.karmugil.trending.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,13 +53,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.R
 import app.karmugil.trending.logic.FeedVisibility
+
+// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
+private val OnboardCardShape = RoundedCornerShape(14.dp)
+private val ChartAccentTeal = Color(0xFF00897B)
+private val ChartAccentBlue = Color(0xFF1E88E5)
+private const val OnboardAnimMs = 220
+private const val TOTAL_STEPS = 3
 
 private val InterestChips = listOf(
     R.string.onboard_chip_world_news to "world news",
@@ -83,10 +97,23 @@ data class OnboardingResult(
     val showNew: Boolean = true,
 )
 
-private const val TOTAL_STEPS = 4
+@Composable
+private fun Modifier.onboardChipScale(selected: Boolean): Modifier {
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && selected) 1.04f else 1f,
+        animationSpec = tween(if (reduce) 0 else OnboardAnimMs, easing = FastOutSlowInEasing),
+        label = "onboardChip",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
 
 /**
- * First-run walkthrough: welcome → interests → feeds → swipes & bottom bar.
+ * First-run walkthrough: welcome → feeds & interests → getting around.
+ * At most three short steps matching the two main tabs (HN + GitHub).
  * People already onboarded never see this screen again.
  */
 @Composable
@@ -157,14 +184,12 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 when (step) {
-                    0 -> WelcomeStep()
-                    1 -> InterestsStep(
+                    0 -> WelcomeStep(movingDots = true)
+                    1 -> FeedsAndInterestsStep(
                         selected = selected,
-                        onToggle = { key ->
+                        onToggleInterest = { key ->
                             selected = if (key in selected) selected - key else selected + key
                         },
-                    )
-                    2 -> FeedsStep(
                         showHn = showHn,
                         showGithub = showGithub,
                         showWorld = showWorld,
@@ -186,7 +211,7 @@ fun OnboardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = OnboardCardShape,
                 ) {
                     Text(stringResource(R.string.onboard_next), style = MaterialTheme.typography.titleMedium)
                 }
@@ -200,7 +225,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = OnboardCardShape,
                     ) {
                         Text(stringResource(R.string.onboard_back))
                     }
@@ -209,7 +234,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = OnboardCardShape,
                     ) {
                         Text(
                             text = if (step < TOTAL_STEPS - 1) {
@@ -229,24 +254,27 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun WelcomeStep() {
+private fun WelcomeStep(movingDots: Boolean) {
     val colors = MaterialTheme.colorScheme
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
+        // Quiet scene: stops when this step leaves composition (other steps / finish).
         DotLandscape(
+            moving = movingDots,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(148.dp)
-                .clip(RoundedCornerShape(16.dp)),
+                .clip(RoundedCornerShape(16.dp))
+                .semantics { contentDescription = "Quiet welcome dots" },
         )
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.displaySmall,
             fontWeight = FontWeight.Bold,
-            color = colors.primary,
+            color = ChartAccentTeal,
         )
         Text(
             text = stringResource(R.string.onboard_welcome_tagline),
@@ -273,7 +301,7 @@ private fun BenefitBullet(text: String) {
                 .padding(top = 8.dp)
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
+                .background(ChartAccentTeal),
         )
         Text(
             text = text,
@@ -284,58 +312,11 @@ private fun BenefitBullet(text: String) {
     }
 }
 
+/** Step 2: the two main tabs (HN + GitHub) plus optional World and interest chips. */
 @Composable
-private fun InterestsStep(
+private fun FeedsAndInterestsStep(
     selected: Set<String>,
-    onToggle: (String) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = stringResource(R.string.onboard_interests_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onBackground,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = stringResource(R.string.onboard_interests_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            for ((labelRes, key) in InterestChips) {
-                val on = key in selected
-                FilterChip(
-                    selected = on,
-                    onClick = { onToggle(key) },
-                    label = {
-                        Text(
-                            text = stringResource(labelRes),
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primaryContainer,
-                        selectedLabelColor = colors.onPrimaryContainer,
-                    ),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FeedsStep(
+    onToggleInterest: (String) -> Unit,
     showHn: Boolean,
     showGithub: Boolean,
     showWorld: Boolean,
@@ -376,8 +357,10 @@ private fun FeedsStep(
                 FilterChip(
                     selected = on,
                     onClick = toggle,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onboardChipScale(on),
+                    shape = OnboardCardShape,
                     label = {
                         Column(Modifier.padding(vertical = 6.dp)) {
                             Text(
@@ -391,6 +374,44 @@ private fun FeedsStep(
                                 color = if (on) colors.onPrimaryContainer else colors.onSurfaceVariant,
                             )
                         }
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryContainer,
+                        selectedLabelColor = colors.onPrimaryContainer,
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.onboard_interests_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(R.string.onboard_interests_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            for ((labelRes, key) in InterestChips) {
+                val on = key in selected
+                FilterChip(
+                    selected = on,
+                    onClick = { onToggleInterest(key) },
+                    modifier = Modifier.onboardChipScale(on),
+                    label = {
+                        Text(
+                            text = stringResource(labelRes),
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = colors.primaryContainer,
@@ -425,10 +446,9 @@ private fun GesturesAndNavStep() {
             textAlign = TextAlign.Center,
         )
 
-        // Swipes card
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = OnboardCardShape,
             color = colors.surfaceContainer,
         ) {
             Column(
@@ -442,7 +462,7 @@ private fun GesturesAndNavStep() {
                     Icon(
                         imageVector = NavIcons.Swipe,
                         contentDescription = null,
-                        tint = colors.primary,
+                        tint = ChartAccentBlue,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
@@ -515,10 +535,9 @@ private fun GesturesAndNavStep() {
             }
         }
 
-        // Bottom bar preview card
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = OnboardCardShape,
             color = colors.surfaceContainer,
         ) {
             Column(
@@ -565,7 +584,7 @@ private fun PreviewNavChip(
     selected: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tint = if (selected) colors.primary else colors.onSurfaceVariant
+    val tint = if (selected) ChartAccentTeal else colors.onSurfaceVariant
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -585,30 +604,37 @@ private fun PreviewNavChip(
             val cy = size.height / 2f
             val cx = size.width / 2f
             val gap = 5.5.dp.toPx()
-            drawCircle(colors.primary.copy(alpha = 0.55f), r * 0.85f, Offset(cx - gap, cy))
-            drawCircle(colors.primary, r, Offset(cx, cy))
-            drawCircle(colors.primary.copy(alpha = 0.55f), r * 0.85f, Offset(cx + gap, cy))
+            drawCircle(ChartAccentTeal.copy(alpha = 0.55f), r * 0.85f, Offset(cx - gap, cy))
+            drawCircle(ChartAccentTeal, r, Offset(cx, cy))
+            drawCircle(ChartAccentTeal.copy(alpha = 0.55f), r * 0.85f, Offset(cx + gap, cy))
         }
     }
 }
 
 @Composable
 private fun PageDots(count: Int, current: Int) {
+    val reduce = LocalReduceMotion.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Step ${current + 1} of $count" },
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(count) { i ->
+            val selected = i == current
+            val size by animateFloatAsState(
+                targetValue = if (selected) 8f else 6f,
+                animationSpec = tween(if (reduce) 0 else OnboardAnimMs),
+                label = "pageDot",
+            )
             Box(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
-                    .size(if (i == current) 8.dp else 6.dp)
+                    .size(size.dp)
                     .clip(CircleShape)
                     .background(
-                        if (i == current) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
+                        if (selected) ChartAccentTeal else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         },
                     ),

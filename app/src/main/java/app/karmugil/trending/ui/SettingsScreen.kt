@@ -3,11 +3,18 @@ package app.karmugil.trending.ui
 
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +46,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -73,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -98,7 +108,62 @@ import app.karmugil.trending.logic.addMute
 import app.karmugil.trending.logic.normalizeMute
 import app.karmugil.trending.logic.removeMute
 
-private val SectionCardShape = RoundedCornerShape(18.dp)
+// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
+private val SectionCardShape = RoundedCornerShape(16.dp)
+private val PageRowCorner = RoundedCornerShape(12.dp)
+private val ChartAccentTeal = Color(0xFF00897B)
+private val ChartAccentBlue = Color(0xFF1E88E5)
+private const val PageAnimMs = 220
+
+@Composable
+private fun pageEnter() = if (LocalReduceMotion.current) {
+    fadeIn(tween(0))
+} else {
+    fadeIn(tween(PageAnimMs, easing = FastOutSlowInEasing)) +
+        expandVertically(tween(PageAnimMs, easing = FastOutSlowInEasing))
+}
+
+@Composable
+private fun pageExit() = if (LocalReduceMotion.current) {
+    fadeOut(tween(0))
+} else {
+    fadeOut(tween(160)) + shrinkVertically(tween(160))
+}
+
+/** Press scale read in graphicsLayer so the row content is not recomposed per frame. */
+@Composable
+private fun Modifier.pagePressGlow(pressed: Boolean): Modifier {
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && pressed) 0.985f else 1f,
+        animationSpec = tween(if (reduce) 0 else 120),
+        label = "settingsPress",
+    )
+    val lift by animateFloatAsState(
+        targetValue = if (!reduce && pressed) 0.92f else 1f,
+        animationSpec = tween(if (reduce) 0 else 120),
+        label = "settingsLift",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        alpha = lift
+    }
+}
+
+@Composable
+private fun Modifier.chipSelectScale(selected: Boolean): Modifier {
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && selected) 1.04f else 1f,
+        animationSpec = tween(if (reduce) 0 else PageAnimMs),
+        label = "chipSelect",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
 
 @Composable
 fun SettingsScreen(
@@ -123,7 +188,7 @@ fun SettingsScreen(
     val effectiveBottom = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
     var lastAlertsSignal by rememberSaveable { mutableIntStateOf(0) }
 
-    // Opened from the alerts bell: jump straight to Alerts (0=Header, 1=Look, 2=Feeds, 3=Alerts)
+    // Opened from the alerts bell: jump straight to Alerts (0=Header, 1=Look, 2=Feed, 3=Alerts)
     // once per signal so returning to Settings or rotating preserves the user's scroll position.
     LaunchedEffect(alertsScrollSignal) {
         if (alertsScrollSignal > lastAlertsSignal) {
@@ -135,6 +200,9 @@ fun SettingsScreen(
             }
         }
     }
+    var showGithubSources by rememberSaveable { mutableStateOf(false) }
+    var showInterestsMutes by rememberSaveable { mutableStateOf(false) }
+    var showAlertTuning by rememberSaveable { mutableStateOf(false) }
 
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Box(
@@ -156,7 +224,7 @@ fun SettingsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                item(key = "header") {
+                item(key = "header", contentType = "header") {
                     Text(
                         text = "Settings",
                         style = MaterialTheme.typography.headlineSmall,
@@ -167,7 +235,7 @@ fun SettingsScreen(
                 }
 
                 // 1. Look
-                item(key = "look") {
+                item(key = "look", contentType = "section") {
                     SettingsCategoryCard(title = "Look") {
                         SettingItemContainer(
                             icon = AppIcons.ColorLens,
@@ -348,9 +416,9 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. Feeds
-                item(key = "feeds") {
-                    SettingsCategoryCard(title = "Feeds") {
+                // 2. Feed (tabs, sources, interests — rarely used options fold away)
+                item(key = "feed", contentType = "section") {
+                    SettingsCategoryCard(title = "Feed") {
                         SettingSwitchItem(
                             icon = NavIcons.Swipe,
                             title = "Swipe actions",
@@ -387,11 +455,11 @@ fun SettingsScreen(
                             text = "Tabs",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
+                            color = ChartAccentTeal,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
                         )
                         Text(
-                            text = "Choose which feed tabs show at the top. At least one stays on.",
+                            text = "HN and GitHub are the main tabs. World is optional. At least one stays on.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
@@ -412,47 +480,95 @@ fun SettingsScreen(
                             onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.WORLD, checked) } },
                         )
                         SettingDivider()
-                        Text(
-                            text = "GitHub sources",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+                        SettingsFoldHeader(
+                            title = "GitHub sources",
+                            subtitle = "Trending, Trendshift, and new repos",
+                            expanded = showGithubSources,
+                            onToggle = { showGithubSources = !showGithubSources },
                         )
-                        Text(
-                            text = "Combined into the GitHub tab. Turn all three off to hide GitHub.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
-                        )
-                        SettingSwitchItem(
-                            icon = AppIcons.TrendingUp,
-                            title = "Trending",
-                            subtitle = "Repos gaining stars fast",
-                            checked = settings.showTrending,
-                            onCheckedChange = { checked -> onChange { it.copy(showTrending = checked).withAtLeastOneFeed() } },
-                        )
+                        AnimatedVisibility(
+                            visible = showGithubSources,
+                            enter = pageEnter(),
+                            exit = pageExit(),
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Combined into the GitHub tab. Turn all three off to hide GitHub.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                                )
+                                SettingSwitchItem(
+                                    icon = AppIcons.TrendingUp,
+                                    title = "Trending",
+                                    subtitle = "Repos gaining stars fast",
+                                    checked = settings.showTrending,
+                                    onCheckedChange = { checked -> onChange { it.copy(showTrending = checked).withAtLeastOneFeed() } },
+                                )
+                                SettingDivider()
+                                SettingSwitchItem(
+                                    icon = AppIcons.TrendingUp,
+                                    title = "Trendshift",
+                                    subtitle = "Daily, weekly, and monthly engagements",
+                                    checked = settings.showTrendshift,
+                                    onCheckedChange = { checked -> onChange { it.copy(showTrendshift = checked).withAtLeastOneFeed() } },
+                                )
+                                SettingDivider()
+                                SettingSwitchItem(
+                                    icon = AppIcons.Code,
+                                    title = "New repos",
+                                    subtitle = "Freshly created GitHub projects",
+                                    checked = settings.showNew,
+                                    onCheckedChange = { checked -> onChange { it.copy(showNew = checked).withAtLeastOneFeed() } },
+                                )
+                            }
+                        }
                         SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.TrendingUp,
-                            title = "Trendshift",
-                            subtitle = "Daily, weekly, and monthly engagements",
-                            checked = settings.showTrendshift,
-                            onCheckedChange = { checked -> onChange { it.copy(showTrendshift = checked).withAtLeastOneFeed() } },
+                        SettingsFoldHeader(
+                            title = "Interests and mutes",
+                            subtitle = "Highlights, hidden words, and tech stack",
+                            expanded = showInterestsMutes,
+                            onToggle = { showInterestsMutes = !showInterestsMutes },
                         )
-                        SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.Code,
-                            title = "New repos",
-                            subtitle = "Freshly created GitHub projects",
-                            checked = settings.showNew,
-                            onCheckedChange = { checked -> onChange { it.copy(showNew = checked).withAtLeastOneFeed() } },
-                        )
+                        AnimatedVisibility(
+                            visible = showInterestsMutes,
+                            enter = pageEnter(),
+                            exit = pageExit(),
+                        ) {
+                            Column {
+                                SettingItemContainer(
+                                    icon = AppIcons.Tag,
+                                    title = "Interests",
+                                    subtitle = "Highlight matching stories in feeds and alerts",
+                                ) {
+                                    InterestsEditor(settings = settings, onChange = onChange)
+                                }
+                                SettingDivider()
+                                SettingItemContainer(
+                                    icon = AppIcons.Block,
+                                    title = "Muted words and sites",
+                                    subtitle = "Hide matching stories across feeds and alerts (${settings.muted.size}/$MAX_MUTED)",
+                                ) {
+                                    MutesEditor(muted = settings.muted, onChange = onChange)
+                                }
+                                SettingDivider()
+                                SettingItemContainer(
+                                    icon = AppIcons.Shield,
+                                    title = "Tech stack",
+                                    subtitle = "Show a feed card and alerts for advisories affecting your packages",
+                                ) {
+                                    StackDependenciesEditor(
+                                        dependencies = settings.stackDependencies,
+                                        onUpdate = { deps -> onChange { it.copy(stackDependencies = deps) } },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 // 3. Alerts
-                item(key = "alerts") {
+                item(key = "alerts", contentType = "section") {
                     SettingsCategoryCard(title = "Alerts") {
                         SettingSwitchItem(
                             icon = AppIcons.NotificationsActive,
@@ -462,16 +578,17 @@ fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 if (enabled && !notificationsAllowed) onRequestNotifications()
                                 onChange { it.copy(notify = enabled) }
+                                if (enabled) showAlertTuning = true
                             },
                         )
 
                         AnimatedVisibility(
                             visible = settings.notify && !notificationsAllowed,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
+                            enter = pageEnter(),
+                            exit = pageExit(),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = PageRowCorner,
                                 color = colors.errorContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -515,171 +632,145 @@ fun SettingsScreen(
                             }
                         }
 
-                        SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.Bolt,
-                            title = "Rising fast",
-                            subtitle = "Steep score or star acceleration",
-                            checked = settings.notifyBreaking,
-                            enabled = settings.notify,
-                            onCheckedChange = { checked -> onChange { it.copy(notifyBreaking = checked) } },
-                        )
-
-                        SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.Shield,
-                            title = "Security",
-                            subtitle = "CVEs, exploits, and zero-days",
-                            checked = settings.notifySecurity,
-                            enabled = settings.notify,
-                            onCheckedChange = { checked -> onChange { it.copy(notifySecurity = checked) } },
-                        )
-
-                        SettingDivider()
-                        SettingItemContainer(
-                            icon = AppIcons.Tune,
-                            title = "Sources",
-                            enabled = settings.notify,
+                        AnimatedVisibility(
+                            visible = settings.notify,
+                            enter = pageEnter(),
+                            exit = pageExit(),
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                FilterChip(
-                                    selected = settings.notifyHn,
-                                    enabled = settings.notify,
-                                    onClick = { onChange { it.copy(notifyHn = !it.notifyHn) } },
-                                    label = { Text("Hacker News") },
-                                    leadingIcon = if (settings.notifyHn) {
-                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                    } else null,
+                            Column {
+                                SettingDivider()
+                                SettingSwitchItem(
+                                    icon = AppIcons.Bolt,
+                                    title = "Rising fast",
+                                    subtitle = "Steep score or star acceleration",
+                                    checked = settings.notifyBreaking,
+                                    onCheckedChange = { checked -> onChange { it.copy(notifyBreaking = checked) } },
                                 )
-                                FilterChip(
-                                    selected = settings.notifyGh,
-                                    enabled = settings.notify,
-                                    onClick = { onChange { it.copy(notifyGh = !it.notifyGh) } },
-                                    label = { Text("GitHub") },
-                                    leadingIcon = if (settings.notifyGh) {
-                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                    } else null,
+                                SettingDivider()
+                                SettingSwitchItem(
+                                    icon = AppIcons.Shield,
+                                    title = "Security",
+                                    subtitle = "CVEs, exploits, and zero-days",
+                                    checked = settings.notifySecurity,
+                                    onCheckedChange = { checked -> onChange { it.copy(notifySecurity = checked) } },
                                 )
-                            }
-                        }
-
-                        SettingDivider()
-                        SettingItemContainer(
-                            icon = AppIcons.Tune,
-                            title = "Sensitivity",
-                            enabled = settings.notify,
-                        ) {
-                            val levels = listOf(0 to "Quiet", 1 to "Balanced", 2 to "More")
-                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                                levels.forEachIndexed { index, (lvl, label) ->
-                                    SegmentedButton(
-                                        selected = settings.sensitivity == lvl,
-                                        enabled = settings.notify,
-                                        onClick = { onChange { it.copy(sensitivity = lvl) } },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = levels.size),
-                                        icon = {},
-                                    ) {
-                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                SettingDivider()
+                                SettingsFoldHeader(
+                                    title = "Alert options",
+                                    subtitle = "Sources, sensitivity, and schedule",
+                                    expanded = showAlertTuning,
+                                    onToggle = { showAlertTuning = !showAlertTuning },
+                                )
+                                AnimatedVisibility(
+                                    visible = showAlertTuning,
+                                    enter = pageEnter(),
+                                    exit = pageExit(),
+                                ) {
+                                    Column {
+                                        SettingItemContainer(
+                                            icon = AppIcons.Tune,
+                                            title = "Sources",
+                                        ) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                FilterChip(
+                                                    selected = settings.notifyHn,
+                                                    onClick = { onChange { it.copy(notifyHn = !it.notifyHn) } },
+                                                    modifier = Modifier.chipSelectScale(settings.notifyHn),
+                                                    label = { Text("Hacker News") },
+                                                    leadingIcon = if (settings.notifyHn) {
+                                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
+                                                    } else null,
+                                                )
+                                                FilterChip(
+                                                    selected = settings.notifyGh,
+                                                    onClick = { onChange { it.copy(notifyGh = !it.notifyGh) } },
+                                                    modifier = Modifier.chipSelectScale(settings.notifyGh),
+                                                    label = { Text("GitHub") },
+                                                    leadingIcon = if (settings.notifyGh) {
+                                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
+                                                    } else null,
+                                                )
+                                            }
+                                        }
+                                        SettingDivider()
+                                        SettingItemContainer(
+                                            icon = AppIcons.Tune,
+                                            title = "Sensitivity",
+                                        ) {
+                                            val levels = listOf(0 to "Quiet", 1 to "Balanced", 2 to "More")
+                                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                                                levels.forEachIndexed { index, (lvl, label) ->
+                                                    SegmentedButton(
+                                                        selected = settings.sensitivity == lvl,
+                                                        onClick = { onChange { it.copy(sensitivity = lvl) } },
+                                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = levels.size),
+                                                        icon = {},
+                                                    ) {
+                                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        SettingDivider()
+                                        SettingItemContainer(
+                                            icon = AppIcons.Schedule,
+                                            title = "Check every",
+                                        ) {
+                                            val intervals = listOf(15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h")
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                for ((mins, label) in intervals) {
+                                                    val selected = settings.intervalMin == mins
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { onChange { it.copy(intervalMin = mins) } },
+                                                        modifier = Modifier.chipSelectScale(selected),
+                                                        label = { Text(label) },
+                                                        leadingIcon = if (selected) {
+                                                            { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
+                                                        } else null,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        SettingDivider()
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onTestNotification,
+                                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                                            ) {
+                                                Icon(AppIcons.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Test", maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onCheckNow,
+                                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                                            ) {
+                                                Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Check now", maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-
-                        SettingDivider()
-                        SettingItemContainer(
-                            icon = AppIcons.Schedule,
-                            title = "Check every",
-                            enabled = settings.notify,
-                        ) {
-                            val intervals = listOf(15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                for ((mins, label) in intervals) {
-                                    val selected = settings.intervalMin == mins
-                                    FilterChip(
-                                        selected = selected,
-                                        enabled = settings.notify,
-                                        onClick = { onChange { it.copy(intervalMin = mins) } },
-                                        label = { Text(label) },
-                                        leadingIcon = if (selected) {
-                                            { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                        } else null,
-                                    )
-                                }
-                            }
-                        }
-
-                        SettingDivider()
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .alpha(if (settings.notify) 1f else 0.45f),
-                        ) {
-                            OutlinedButton(
-                                onClick = onTestNotification,
-                                enabled = settings.notify,
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Icon(AppIcons.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Test", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onCheckNow,
-                                enabled = settings.notify,
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Check now", maxLines = 1)
-                            }
-                        }
                     }
                 }
 
-                // 4. Interests and mutes
-                item(key = "interests_mutes") {
-                    SettingsCategoryCard(title = "Interests and mutes") {
-                        SettingItemContainer(
-                            icon = AppIcons.Tag,
-                            title = "Interests",
-                            subtitle = "Highlight matching stories in feeds and alerts",
-                        ) {
-                            InterestsEditor(settings = settings, onChange = onChange)
-                        }
-
-                        SettingDivider()
-                        SettingItemContainer(
-                            icon = AppIcons.Block,
-                            title = "Muted words and sites",
-                            subtitle = "Hide matching stories across feeds and alerts (${settings.muted.size}/$MAX_MUTED)",
-                        ) {
-                            MutesEditor(muted = settings.muted, onChange = onChange)
-                        }
-
-                        SettingDivider()
-                        SettingItemContainer(
-                            icon = AppIcons.Shield,
-                            title = "Tech stack",
-                            subtitle = "Show a feed card and alerts for advisories affecting your packages",
-                        ) {
-                            StackDependenciesEditor(
-                                dependencies = settings.stackDependencies,
-                                onUpdate = { deps -> onChange { it.copy(stackDependencies = deps) } },
-                            )
-                        }
-                    }
-                }
-
-                // 5. Data
-                item(key = "data") {
+                // 4. Data
+                item(key = "data", contentType = "section") {
                     SettingsCategoryCard(title = "Data") {
                         Column(
                             modifier = Modifier
@@ -733,8 +824,8 @@ fun SettingsScreen(
                     }
                 }
 
-                // 6. About
-                item(key = "about") {
+                // 5. About
+                item(key = "about", contentType = "section") {
                     SettingsCategoryCard(title = "About") {
                         Row(
                             modifier = Modifier
@@ -1126,6 +1217,53 @@ private fun AboutLinks() {
 }
 
 @Composable
+private fun SettingsFoldHeader(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pagePressGlow(pressed)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onToggle,
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .semantics {
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title"
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = ChartAccentBlue,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
 private fun SettingsCategoryCard(
     title: String,
     content: @Composable () -> Unit,
@@ -1134,7 +1272,7 @@ private fun SettingsCategoryCard(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
+            color = ChartAccentTeal,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 6.dp),
         )
@@ -1225,12 +1363,23 @@ private fun SettingSwitchItem(
     subtitle: String? = null,
     enabled: Boolean = true,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val reduce = LocalReduceMotion.current
+    val iconGlow by animateFloatAsState(
+        targetValue = if (checked) 1f else 0.55f,
+        animationSpec = tween(if (reduce) 0 else PageAnimMs),
+        label = "switchIconGlow",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .pagePressGlow(pressed)
             .toggleable(
                 value = checked,
+                interactionSource = interaction,
+                indication = null,
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
@@ -1244,13 +1393,23 @@ private fun SettingSwitchItem(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .background(
+                        if (checked) {
+                            ChartAccentTeal.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (checked) {
+                        ChartAccentTeal.copy(alpha = iconGlow.coerceIn(0.4f, 1f))
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -1279,6 +1438,9 @@ private fun SettingSwitchItem(
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = ChartAccentTeal,
+            ),
             thumbContent = if (checked) {
                 {
                     Icon(
