@@ -95,8 +95,8 @@ data class Settings(
     val reduceMotion: Boolean = false,
     /** Swipe actions on story cards. */
     val swipeActions: Boolean = true,
-    /** Movers chart expanded in the feed. */
-    val showMovers: Boolean = false,
+    /** Movers chart expanded in the feed. Open by default. */
+    val showMovers: Boolean = true,
     /** Words or domains to hide across feeds, Radar, and alerts. */
     val muted: List<String> = emptyList(),
 ) {
@@ -225,6 +225,8 @@ class SettingsStore private constructor(context: Context) {
         val storedSchema = prefs.getInt(KEY_SCHEMA, 0)
         val rawChartStyle = prefs.getString("chartStyle", null)
         val migratedChartStyle = migrateChartStyle(rawChartStyle, storedSchema)
+        val rawShowMovers = if (prefs.contains("showMovers")) prefs.getBoolean("showMovers", true) else null
+        val migratedShowMovers = migrateShowMovers(rawShowMovers, storedSchema)
 
         val settings = clean(
             Settings(
@@ -273,13 +275,14 @@ class SettingsStore private constructor(context: Context) {
                 compactCards = prefs.getBoolean("compactCards", true),
                 reduceMotion = prefs.getBoolean("reduceMotion", false),
                 swipeActions = prefs.getBoolean("swipeActions", true),
-                showMovers = prefs.getBoolean("showMovers", false),
+                showMovers = migratedShowMovers,
                 muted = strings("muted"),
             ),
         )
-        if ((hasSchema || rawChartStyle != null) && storedSchema < SCHEMA) {
+        if ((hasSchema || rawChartStyle != null || rawShowMovers != null) && storedSchema < SCHEMA) {
             prefs.edit()
                 .putString("chartStyle", settings.chartStyle.key)
+                .putBoolean("showMovers", settings.showMovers)
                 .putInt(KEY_SCHEMA, SCHEMA)
                 .putBoolean("onboarded", settings.onboarded)
                 .apply()
@@ -354,7 +357,9 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_WIN = "win"
         private const val KEY_SEEN = "seen"
         private const val KEY_SCHEMA = "schema"
-        internal const val SCHEMA = 3
+        internal const val SCHEMA = 4
+        private const val SCHEMA_DOTS_DEFAULT = 3
+        private const val SCHEMA_MOVERS_OPEN = 4
         private const val MAX_SEEN = SeenMarks.MAX_SEEN
         private const val MAX_INTERESTS = 12
 
@@ -365,12 +370,19 @@ class SettingsStore private constructor(context: Context) {
          */
         internal fun migrateChartStyle(storedKey: String?, storedSchema: Int): ChartStyle {
             val parsed = ChartStyle.from(storedKey)
-            return if (storedSchema < SCHEMA && parsed == ChartStyle.BARS) {
+            return if (storedSchema < SCHEMA_DOTS_DEFAULT && parsed == ChartStyle.BARS) {
                 ChartStyle.DOTS
             } else {
                 parsed
             }
         }
+
+        /**
+         * One-time migration on upgrading to schema 4: open Movers by default once,
+         * then keep whatever the user chooses afterwards.
+         */
+        internal fun migrateShowMovers(storedValue: Boolean?, storedSchema: Int): Boolean =
+            if (storedSchema < SCHEMA_MOVERS_OPEN) true else (storedValue ?: true)
 
         @Volatile private var instance: SettingsStore? = null
 

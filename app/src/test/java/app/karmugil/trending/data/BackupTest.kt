@@ -187,6 +187,30 @@ class BackupTest {
     }
 
     @Test
+    fun decode_restoresOlderSchemaBackupMissingShowMovers() {
+        val olderBackup = """
+            {
+              "format": "trending-backup",
+              "version": 1,
+              "settings": {
+                "themeMode": "dark",
+                "chartStyle": "dots"
+              },
+              "interests": ["rust"],
+              "mutes": [],
+              "stack": [],
+              "saved": [],
+              "readMarks": ["hn:1"]
+            }
+        """.trimIndent()
+        val result = Backup.decode(olderBackup)
+        assertTrue(result is Backup.DecodeResult.Ok)
+        val payload = (result as Backup.DecodeResult.Ok).payload
+        // Missing showMovers defaults cleanly to the new open-by-default setting.
+        assertTrue(payload.settings.showMovers)
+    }
+
+    @Test
     fun decode_rejectsDamagedAndWrongTypeInputsWithClearMessages() {
         val cases = listOf(
             "" to "empty",
