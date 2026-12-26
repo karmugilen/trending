@@ -26,6 +26,7 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
+- Android: fast-start / light background (data agent) — cold start restores only the visible tab before the first frame; history import, prune, stack advisory, network, and prefetch wait until after that frame; ranking/merge runs on `Dispatchers.Default`; idle tick only bumps `nowSec` (no full re-rank every 30s); discussion and Trendshift caches are bounded and cleared on trim-memory; HTTP client dedupes in-flight URLs and sends ETag / If-Modified-Since; WatchWorker skips network when battery is low but still evaluates alerts from cached slots; hand-written `baseline-prof.txt` plus ProfileInstaller; history JSON crosses JNI at most once per process and saves are throttled.
 - Android: `logic/GitHubMerge.kt` merges and deduplicates Trending, Trendshift, and New repos on canonical `owner/name` with unit-honest ranking and cross-source read/saved matching; `logic/LaunchDestination.kt` maps notification and legacy Radar intents to Feed.
 - Android: `MuteRules` prepares mute entries once per list and skips story normalization when no mutes are set.
 - Android: ViewModel deepened — `TrendingViewModel` is a thin Compose adapter over `session/FeedSession`, `session/InterestEdits`, and `session/SeenMarks`.

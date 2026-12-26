@@ -15,19 +15,24 @@ import app.karmugil.trending.logic.Source
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 
+/**
+ * One combined background job for alerts (and the breakout widget).
+ * Skips network when the battery is low, but still evaluates alerts from
+ * cached slots so notifications keep working.
+ */
 class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val settings = SettingsStore.get(applicationContext).value
         if (!settings.notify) return Result.success()
 
         val cache = FeedCache(applicationContext)
-        // Load prior score snapshots so ingest can append velocity history.
         try {
             cache.restoreHistory()
         } catch (e: Exception) {
             Log.w("WatchWorker", "could not restore snapshot history", e)
         }
 
+        val batteryLow = BatteryGate.isLow(applicationContext)
         val now = System.currentTimeMillis() / 1000
         val dayAgo = now - 24 * 3600
         val threeDaysAgo = now - 72 * 3600
@@ -56,37 +61,53 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
         }
 
-        if (settings.notifyHn) {
-            fetch(Slots.WATCH_HN, Source.HN, dayAgo) { TrendingCore.hnUrl(dayAgo) }
-        }
-        if (settings.notifyGh && settings.notifyBreaking) {
-            fetch(Slots.WATCH_GH, Source.GH, dayAgo) { TrendingCore.ghUrl(GhQuery.NEW_REPOS, dayAgo) }
-        }
-        if (settings.notifyGh && settings.notifySecurity) {
-            fetch(Slots.WATCH_GH_SECURITY, Source.GH, threeDaysAgo) { TrendingCore.ghUrl(GhQuery.SECURITY, threeDaysAgo) }
-        }
-        if (settings.notifyGh && settings.interests.isNotEmpty()) {
-            fetch(Slots.WATCH_GH_INTERESTS, Source.GH, threeDaysAgo) {
-                TrendingCore.ghUrl(GhQuery.INTERESTS, threeDaysAgo, settings.interests)
+        if (!batteryLow) {
+            if (settings.notifyHn) {
+                fetch(Slots.WATCH_HN, Source.HN, dayAgo) { TrendingCore.hnUrl(dayAgo) }
+            }
+            if (settings.notifyGh && settings.notifyBreaking) {
+                fetch(Slots.WATCH_GH, Source.GH, dayAgo) { TrendingCore.ghUrl(GhQuery.NEW_REPOS, dayAgo) }
+            }
+            if (settings.notifyGh && settings.notifySecurity) {
+                fetch(Slots.WATCH_GH_SECURITY, Source.GH, threeDaysAgo) { TrendingCore.ghUrl(GhQuery.SECURITY, threeDaysAgo) }
+            }
+            if (settings.notifyGh && settings.interests.isNotEmpty()) {
+                fetch(Slots.WATCH_GH_INTERESTS, Source.GH, threeDaysAgo) {
+                    TrendingCore.ghUrl(GhQuery.INTERESTS, threeDaysAgo, settings.interests)
+                }
+            }
+        } else {
+            // Battery low: reuse disk slots so alerts still fire without a network poll.
+            val watchSlots = buildList {
+                if (settings.notifyHn) add(Slots.WATCH_HN)
+                if (settings.notifyGh && settings.notifyBreaking) add(Slots.WATCH_GH)
+                if (settings.notifyGh && settings.notifySecurity) add(Slots.WATCH_GH_SECURITY)
+                if (settings.notifyGh && settings.interests.isNotEmpty()) add(Slots.WATCH_GH_INTERESTS)
+            }
+            for (slot in watchSlots) {
+                if (cache.restore(slot)) slots.add(slot)
             }
         }
 
         if (slots.isNotEmpty()) {
-            // Persist score snapshots from this poll (Rising velocity + charts).
             try {
-                cache.saveHistory()
-                slots.forEach { cache.save(it) }
+                if (!batteryLow) {
+                    cache.saveHistory()
+                    slots.forEach { cache.save(it) }
+                }
             } catch (e: Exception) {
                 Log.w("WatchWorker", "could not save snapshots", e)
             }
             AlertCenter.get(applicationContext).check(slots)
-            try {
-                app.karmugil.trending.widget.BreakoutWidgetProvider.refreshAll(applicationContext)
-            } catch (_: Exception) {
-                // Widget update is best-effort.
+            if (!batteryLow) {
+                try {
+                    app.karmugil.trending.widget.BreakoutWidgetProvider.refreshAll(applicationContext)
+                } catch (_: Exception) {
+                    // Widget update is best-effort.
+                }
             }
             return Result.success()
         }
-        return if (attempts > 0 && ioFailures == attempts) Result.retry() else Result.success()
+        return if (!batteryLow && attempts > 0 && ioFailures == attempts) Result.retry() else Result.success()
     }
 }

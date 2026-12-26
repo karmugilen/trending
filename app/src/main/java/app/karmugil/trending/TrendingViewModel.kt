@@ -149,8 +149,17 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
+        (app as? TrendingApp)?.attachViewModel(this)
         feed.bootstrap()
     }
+
+    override fun onCleared() {
+        (getApplication() as? TrendingApp)?.detachViewModel(this)
+        super.onCleared()
+    }
+
+    /** Drop discussion / HTTP caches under memory pressure. */
+    fun trimMemory() = feed.trimMemory()
 
     /** Check cached HN + GH slots for an unread security advisory affecting user's stack packages. */
     fun refreshStackAdvisory() {
