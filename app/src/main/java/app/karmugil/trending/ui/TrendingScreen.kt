@@ -42,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,14 +54,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import app.karmugil.trending.TrendingUi
 import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.ChartMethod
@@ -594,45 +601,50 @@ private fun NarrowFeedLayout(
         if (!ui.loading) isPulling = false
     }
 
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        PullToRefreshBox(
-            isRefreshing = isPulling && ui.loading,
-            onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LazyColumn(
-                state = listState,
+    val scrollSignal = rememberFeedScrollSignal(listState)
+    CompositionLocalProvider(LocalFeedScrollSignal provides scrollSignal.signal) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            PullToRefreshBox(
+                isRefreshing = isPulling && ui.loading,
+                onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = bottomPadding + 88.dp),
             ) {
-                item(key = "top") {
-                    FeedTopBar(
-                        ui = ui,
-                        searching = header.searching,
-                        notifying = header.notifying,
-                        activeFilterCount = header.summary.activeFilterCount,
-                        showOverflow = header.showOverflow,
-                        showFilterButton = true,
-                        buzz = header.buzz,
-                        actions = header.actions,
-                        onSearch = header.onSearch,
-                        onCloseSearch = header.onCloseSearch,
-                        onOpenFilters = header.onOpenFilters,
-                    )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(scrollSignal.connection),
+                    contentPadding = PaddingValues(bottom = bottomPadding + 88.dp),
+                ) {
+                    item(key = "top") {
+                        FeedTopBar(
+                            ui = ui,
+                            searching = header.searching,
+                            notifying = header.notifying,
+                            activeFilterCount = header.summary.activeFilterCount,
+                            showOverflow = header.showOverflow,
+                            showFilterButton = true,
+                            buzz = header.buzz,
+                            actions = header.actions,
+                            onSearch = header.onSearch,
+                            onCloseSearch = header.onCloseSearch,
+                            onOpenFilters = header.onOpenFilters,
+                        )
+                    }
+                    stickyHeader(key = "tabs") {
+                        FeedStickyTabs(
+                            ui = ui,
+                            feedVisibility = header.feedVisibility,
+                            summary = header.summary,
+                            loading = ui.loading && !isPulling,
+                            showSummaryPill = true,
+                            buzz = header.buzz,
+                            actions = header.actions,
+                            onOpenFilters = header.onOpenFilters,
+                        )
+                    }
+                    feedBodyItems(list, Modifier.padding(horizontal = 14.dp))
                 }
-                stickyHeader(key = "tabs") {
-                    FeedStickyTabs(
-                        ui = ui,
-                        feedVisibility = header.feedVisibility,
-                        summary = header.summary,
-                        loading = ui.loading && !isPulling,
-                        showSummaryPill = true,
-                        buzz = header.buzz,
-                        actions = header.actions,
-                        onOpenFilters = header.onOpenFilters,
-                    )
-                }
-                feedBodyItems(list, Modifier.padding(horizontal = 14.dp))
             }
         }
     }
@@ -702,24 +714,63 @@ private fun WideFeedLayout(
             }
         }
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Column(Modifier.weight(1f)) {
-            DotLoadingLine(active = ui.loading && !isPulling)
-            PullToRefreshBox(
-                isRefreshing = isPulling && ui.loading,
-                onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                LazyColumn(
-                    state = listState,
+        val scrollSignal = rememberFeedScrollSignal(listState)
+        CompositionLocalProvider(LocalFeedScrollSignal provides scrollSignal.signal) {
+            Column(Modifier.weight(1f)) {
+                DotLoadingLine(active = ui.loading && !isPulling)
+                PullToRefreshBox(
+                    isRefreshing = isPulling && ui.loading,
+                    onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 88.dp),
                 ) {
-                    feedBodyItems(list, Modifier.padding(horizontal = 16.dp))
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(scrollSignal.connection),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 88.dp),
+                    ) {
+                        feedBodyItems(list, Modifier.padding(horizontal = 16.dp))
+                    }
                 }
             }
         }
     }
 }
+
+/**
+ * Stable scroll signal for charts: updates [FeedScrollSignal] without recomposing
+ * cards. Fast fling is detected from fling velocity; cleared when scroll settles.
+ */
+@Composable
+private fun rememberFeedScrollSignal(listState: LazyListState): FeedScrollSignalWithConnection {
+    val signal = remember { FeedScrollSignal() }
+    val connection = remember(signal) {
+        object : NestedScrollConnection {
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (abs(available.y) >= FastFlingVelocityPx) {
+                    signal.isFastFling = true
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, signal) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            signal.isScrolling = scrolling
+            if (!scrolling) signal.isFastFling = false
+        }
+    }
+    return remember(signal, connection) {
+        FeedScrollSignalWithConnection(signal = signal, connection = connection)
+    }
+}
+
+@Stable
+private class FeedScrollSignalWithConnection(
+    val signal: FeedScrollSignal,
+    val connection: NestedScrollConnection,
+)
 
 private fun LazyListScope.feedBodyItems(list: FeedListState, pad: Modifier) {
     val ui = list.ui
@@ -920,6 +971,20 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
             ) { index, story ->
                 val meta = ui.ghRepoMeta[story.id]
                 val storySamples = mergeSamplesForStory(story.id, meta?.aliasIds.orEmpty(), list.samplesById)
+                val reduceMotion = LocalReduceMotion.current
+                val cardPad = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp)
+                val cardMod = if (reduceMotion) {
+                    cardPad
+                } else {
+                    cardPad.animateItem(
+                        fadeInSpec = tween(220),
+                        fadeOutSpec = tween(160),
+                        placementSpec = spring(
+                            stiffness = Spring.StiffnessMediumLow,
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                        ),
+                    )
+                }
                 StoryCard(
                     story = story,
                     index = index,
@@ -940,14 +1005,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     onToggleSaved = { list.onToggleSaved(story) },
                     onSwipeSaved = { list.onSwipeSaved(story) },
                     onToggleRead = { list.onToggleRead(story) },
-                    modifier = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp).animateItem(
-                        fadeInSpec = tween(220),
-                        fadeOutSpec = tween(160),
-                        placementSpec = spring(
-                            stiffness = Spring.StiffnessMediumLow,
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                        ),
-                    ),
+                    modifier = cardMod,
                 )
             }
             if (feed.matching > feed.shown.size) {
