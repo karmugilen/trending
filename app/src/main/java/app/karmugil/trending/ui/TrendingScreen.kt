@@ -72,6 +72,7 @@ import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.feedSummary
+import app.karmugil.trending.logic.maxListGainForEstimates
 import app.karmugil.trending.logic.readProgress
 import app.karmugil.trending.ui.feed.CatchUpRow
 import app.karmugil.trending.ui.feed.DotSkeletonCard
@@ -775,6 +776,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                         nowSec = ui.nowSec,
                         hours = ui.hours,
                         spikesCreatedWithin = ui.spikesCreatedWithin,
+                        chartStyle = list.chartStyle,
                         expanded = list.moversExpanded,
                         onExpandedChange = list.onMoversExpandedChange,
                         deltaMode = list.moversDeltaMode,
@@ -787,6 +789,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
             }
             // Duplicate story ids crash LazyColumn ("Key was already used").
             val rows = feed.shown.distinctBy { it.id }
+            val maxListGain = maxListGainForEstimates(rows)
             itemsIndexed(
                 items = rows,
                 key = { _, story -> story.id },
@@ -800,6 +803,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     swipeActions = list.swipeActions,
                     chartStyle = list.chartStyle,
                     chartMethod = list.chartMethod,
+                    maxListGain = maxListGain,
                     read = story.id in list.seen,
                     saved = story.id in list.saved,
                     highlight = story.id == list.focusStoryId,
@@ -808,7 +812,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     onToggleSaved = { list.onToggleSaved(story) },
                     onSwipeSaved = { list.onSwipeSaved(story) },
                     onToggleRead = { list.onToggleRead(story) },
-                    modifier = pad.padding(bottom = 8.dp).animateItem(
+                    modifier = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp).animateItem(
                         fadeInSpec = tween(220),
                         fadeOutSpec = tween(160),
                         placementSpec = spring(

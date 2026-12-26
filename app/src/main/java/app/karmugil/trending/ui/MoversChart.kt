@@ -1,20 +1,22 @@
 package app.karmugil.trending.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -24,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -48,23 +52,27 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.SnapshotStore
+import app.karmugil.trending.logic.ChartStyle
+import app.karmugil.trending.logic.CollapsedMoverBar
 import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
 import app.karmugil.trending.logic.MoversAxisSpec
+import app.karmugil.trending.logic.MoversDotFlags
 import app.karmugil.trending.logic.MoversOverTimeChart
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.TimedScore
 import app.karmugil.trending.logic.buildRealMovers
-import app.karmugil.trending.logic.collapsedMoversPreview
+import app.karmugil.trending.logic.collapsedMoversBars
+import app.karmugil.trending.logic.composeMoversDotGrid
+import app.karmugil.trending.logic.formatCompactCount
 import app.karmugil.trending.logic.moversAxisSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Distinct hues for up to 20 movers — rank 0 is hottest. */
+/** Distinct hues for up to 20 movers — rank 0 is hottest (dark/black themes). */
 internal val MoverPalette: List<Color> = listOf(
     Color(0xFFE53935), // red
     Color(0xFFFB8C00), // orange
@@ -88,8 +96,34 @@ internal val MoverPalette: List<Color> = listOf(
     Color(0xFF7E57C2), // purple 2
 )
 
-internal fun moverColor(index: Int): Color =
-    MoverPalette[index.floorMod(MoverPalette.size)]
+/** Darker saturated variants for yellow/lime/cyan so dots stay crisp on white backgrounds. */
+private val MoverPaletteLight: List<Color> = listOf(
+    Color(0xFFC62828), // deep red
+    Color(0xFFE65100), // deep orange
+    Color(0xFFB28704), // dark gold (replaces pale yellow on white)
+    Color(0xFF2E7D32), // forest green
+    Color(0xFF00838F), // deep cyan
+    Color(0xFF1565C0), // deep blue
+    Color(0xFF4527A0), // deep purple
+    Color(0xFFAD1457), // deep pink
+    Color(0xFF5D4037), // brown
+    Color(0xFF455A64), // blue grey
+    Color(0xFF6A1B9A), // purple
+    Color(0xFF00695C), // teal
+    Color(0xFF283593), // indigo
+    Color(0xFF689F38), // dark lime
+    Color(0xFFD84315), // deep orange
+    Color(0xFF0277BD), // ocean blue
+    Color(0xFF558B2F), // olive green
+    Color(0xFFC2185B), // magenta
+    Color(0xFF00796B), // teal 2
+    Color(0xFF512DA8), // purple 2
+)
+
+internal fun moverColor(index: Int, isLight: Boolean = false): Color {
+    val palette = if (isLight) MoverPaletteLight else MoverPalette
+    return palette[index.floorMod(palette.size)]
+}
 
 /** Title that follows the feed chip: Top, Rising, or New. */
 internal fun moversChartTitle(mode: Mode): String = when (mode) {
@@ -101,9 +135,10 @@ internal fun moversChartTitle(mode: Mode): String = when (mode) {
 /**
  * Collapsible Movers section for the feed list.
  *
- * Collapsed by default to one slim line ("Movers · top title +171") with a chevron,
- * performing zero SnapshotStore database reads while collapsed. Only when expanded
- * does it load snapshots from disk and render the full [MoversChart].
+ * Collapsed shows a short coloured dotted strip + top mover title & gain with
+ * zero SnapshotStore database reads. Expanded loads snapshots from disk and
+ * draws a coloured dot matrix (in Dots style) or the classic line chart (Bars/Line).
+ * Hides completely when no story has a real gain worth showing.
  */
 @Composable
 internal fun MoversCollapsibleSection(
@@ -113,6 +148,7 @@ internal fun MoversCollapsibleSection(
     nowSec: Long,
     hours: Int,
     spikesCreatedWithin: Int,
+    chartStyle: ChartStyle,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     deltaMode: Boolean,
@@ -127,20 +163,24 @@ internal fun MoversCollapsibleSection(
     val windowSec = spec.windowSec
 
     if (!expanded) {
-        val preview = remember(stories, mode, nowSec / 60, windowSec) {
-            collapsedMoversPreview(
+        val collapsedChart = remember(stories, mode, nowSec / 60, windowSec) {
+            buildRealMovers(
                 stories = stories,
-                mode = mode,
+                samplesById = emptyMap(),
                 nowSec = nowSec,
                 windowSec = windowSec,
+                plotLimit = 5,
+                deltaMode = true,
+                mode = mode,
             )
-        } ?: return
-        val deltaText = remember(preview.delta) {
-            "+${TrendingCore.fmtCompact(preview.delta)}"
         }
+        val top = collapsedChart.series.firstOrNull() ?: return
+        val bars = remember(collapsedChart.series) { collapsedMoversBars(collapsedChart.series, maxDots = 5) }
+        val deltaText = remember(top.delta) { "+${formatCompactCount(top.delta)}" }
         CollapsedMoversRow(
-            title = preview.title,
+            title = top.title.trim(),
             deltaText = deltaText,
+            bars = bars,
             expanded = false,
             onClick = { onExpandedChange(true) },
             modifier = modifier,
@@ -183,6 +223,7 @@ internal fun MoversCollapsibleSection(
     if (chart.series.isEmpty()) return
     MoversChart(
         chart = chart,
+        chartStyle = chartStyle,
         selectedId = selectedId,
         onSelect = onSelect,
         deltaMode = deltaMode,
@@ -197,11 +238,13 @@ internal fun MoversCollapsibleSection(
 private fun CollapsedMoversRow(
     title: String?,
     deltaText: String?,
+    bars: List<CollapsedMoverBar>,
     expanded: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isLight = colors.background.luminance() > 0.5f
     val description = buildString {
         append("Movers")
         if (!title.isNullOrEmpty()) {
@@ -218,6 +261,7 @@ private fun CollapsedMoversRow(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
             .semantics { contentDescription = description },
         shape = RoundedCornerShape(12.dp),
         color = colors.surfaceContainerLow,
@@ -227,14 +271,18 @@ private fun CollapsedMoversRow(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                AppIcons.TrendingUp,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(15.dp),
-            )
+            if (bars.isNotEmpty()) {
+                CollapsedMoversDotStrip(bars = bars, isLight = isLight)
+            } else {
+                Icon(
+                    AppIcons.TrendingUp,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
             Text(
                 "Movers",
                 style = MaterialTheme.typography.labelLarge,
@@ -262,7 +310,7 @@ private fun CollapsedMoversRow(
                         deltaText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
+                        color = moverColor(0, isLight),
                         maxLines = 1,
                     )
                 }
@@ -281,9 +329,40 @@ private fun CollapsedMoversRow(
     }
 }
 
+/** Tiny stacked coloured dotted bars (one row per top mover, sized by gain). */
+@Composable
+private fun CollapsedMoversDotStrip(
+    bars: List<CollapsedMoverBar>,
+    isLight: Boolean,
+) {
+    val unlit = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f)
+    val rowCount = bars.size.coerceIn(1, 5)
+    val maxDots = bars.firstOrNull()?.maxDots ?: 5
+    Canvas(Modifier.width(26.dp).height(20.dp)) {
+        val cellW = size.width / maxDots
+        val cellH = size.height / rowCount
+        val r = (minOf(cellW, cellH) * 0.36f).coerceIn(1.2.dp.toPx(), 2.2.dp.toPx())
+        for (row in 0 until rowCount) {
+            val bar = bars[row]
+            val c = moverColor(bar.colorIndex, isLight)
+            val cy = (row + 0.5f) * cellH
+            for (d in 0 until maxDots) {
+                val cx = (d + 0.5f) * cellW
+                drawCircle(
+                    color = if (d < bar.litDots) c else unlit,
+                    radius = if (d < bar.litDots) r else r * 0.65f,
+                    center = Offset(cx, cy),
+                )
+            }
+        }
+    }
+}
+
 /**
- * Multi-series wall-clock overview: score (or change) over a shared window,
- * one legend row per post, tap jumps to that post.
+ * Multi-series wall-clock overview:
+ * - In [ChartStyle.DOTS], renders one coloured dot matrix (~150dp tall) where the
+ *   selected curve is brightest with a dotted fill underneath.
+ * - In [ChartStyle.BARS] / [ChartStyle.LINE], keeps the classic line overview.
  */
 @Composable
 fun MoversChart(
@@ -293,11 +372,13 @@ fun MoversChart(
     deltaMode: Boolean,
     onDeltaModeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    chartStyle: ChartStyle = ChartStyle.DOTS,
     axisSpec: MoversAxisSpec? = null,
     onCollapse: (() -> Unit)? = null,
 ) {
     if (chart.series.isEmpty()) return
     val colors = MaterialTheme.colorScheme
+    val isLight = colors.background.luminance() > 0.5f
     val series = chart.series.take(5)
     val windowLabel = remember(axisSpec, chart.windowStart, chart.windowEnd) {
         axisSpec?.windowSubtitle ?: windowSubtitle(chart.windowStart, chart.windowEnd)
@@ -311,26 +392,29 @@ fun MoversChart(
     val peakLabel = remember(series, deltaMode) { peakLabel(series, deltaMode) }
     val subtitle = if (peakLabel != null) "$windowLabel · $peakLabel" else windowLabel
     val title = axisSpec?.title ?: moversChartTitle(chart.mode)
+    val topGain = series.firstOrNull()?.let { signedCompact(it.delta) }.orEmpty()
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
-                contentDescription =
-                    "$title, ${series.size} series, $subtitle"
+                contentDescription = buildString {
+                    append("$title, ${series.size} stories, top $topGain, $windowLabel")
+                    if (anyEstimated) append(", estimated")
+                }
             },
         shape = RoundedCornerShape(16.dp),
         color = colors.surfaceContainerLow,
         tonalElevation = 1.dp,
     ) {
         Column(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -351,7 +435,10 @@ fun MoversChart(
                 }
                 ModeToggle(deltaMode = deltaMode, onDeltaModeChange = onDeltaModeChange)
                 if (onCollapse != null) {
-                    IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onCollapse,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
                         Icon(
                             Icons.Filled.KeyboardArrowDown,
                             contentDescription = "Collapse movers",
@@ -362,188 +449,26 @@ fun MoversChart(
                 }
             }
 
-            val x0 = chart.windowStart.toFloat()
-            val x1 = chart.windowEnd.toFloat().coerceAtLeast(x0 + 1f)
-            val yBounds = remember(series, deltaMode) { yBounds(series, deltaMode) }
-            val yMin = yBounds.first
-            val yMax = yBounds.second
-
-            Canvas(
-                Modifier
-                    .fillMaxWidth()
-                    .height(168.dp)
-                    .pointerInput(series, x0, x1, yMin, yMax) {
-                        detectTapGestures { offset ->
-                            val padX = 8.dp.toPx()
-                            val padTop = 10.dp.toPx()
-                            val padBottom = 8.dp.toPx()
-                            val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-                            val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                            val ySpan = (yMax - yMin).finiteSpan()
-                            var best: MoverSeries? = null
-                            var bestDist = Float.MAX_VALUE
-                            for (s in series) {
-                                for (p in s.points) {
-                                    if (!p.score.isFinite()) continue
-                                    val lx = padX +
-                                        xFrac(p.t.toFloat(), x0, x1) * chartW
-                                    val ly = padTop + chartH * (1f - yFrac(p.score, yMin, ySpan))
-                                    val dx = offset.x - lx
-                                    val dy = offset.y - ly
-                                    val d = dx * dx + dy * dy
-                                    if (d < bestDist) {
-                                        bestDist = d
-                                        best = s
-                                    }
-                                }
-                            }
-                            best?.let(onSelect)
-                        }
-                    },
-            ) {
-                val padX = 8.dp.toPx()
-                val padTop = 10.dp.toPx()
-                val padBottom = 8.dp.toPx()
-                val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-                val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                val ySpan = (yMax - yMin).finiteSpan()
-                val plotBottom = size.height - padBottom
-
-                fun xOf(t: Long): Float = padX + xFrac(t.toFloat(), x0, x1) * chartW
-
-                fun yOf(v: Double): Float =
-                    padTop + chartH * (1f - yFrac(v, yMin, ySpan))
-
-                fun linePath(s: MoverSeries): Path = Path().apply {
-                    var started = false
-                    for (p in s.points) {
-                        if (!p.score.isFinite()) continue
-                        val x = xOf(p.t)
-                        val y = yOf(p.score)
-                        if (!x.isFinite() || !y.isFinite()) continue
-                        if (!started) {
-                            moveTo(x, y)
-                            started = true
-                        } else {
-                            lineTo(x, y)
-                        }
-                    }
-                }
-
-                val grid = colors.onSurface.copy(alpha = 0.08f)
-                for (frac in listOf(0.25f, 0.5f, 0.75f)) {
-                    val y = padTop + chartH * (1f - frac)
-                    drawLine(
-                        color = grid,
-                        start = Offset(padX, y),
-                        end = Offset(size.width - padX, y),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-                }
-                if (yMin <= 0.0 && yMax >= 0.0) {
-                    val y = yOf(0.0)
-                    if (y.isFinite()) {
-                        drawLine(
-                            color = colors.onSurface.copy(alpha = 0.22f),
-                            start = Offset(padX, y),
-                            end = Offset(size.width - padX, y),
-                            strokeWidth = 1.dp.toPx(),
-                        )
-                    }
-                }
-
-                // Rate bars stay in a short band so the lines stay readable.
-                fillSeries?.takeIf {
-                    it.rates.isNotEmpty() && it.rates.size == it.points.size
-                }?.let { s ->
-                    val c = moverColor(s.colorIndex)
-                    val rates = s.rates
-                    val spikes = s.spikeMask
-                    val n = s.points.size
-                    val maxRate = (rates.maxOfOrNull { if (it.isFinite()) it else 0f } ?: 1f)
-                        .let { if (it.isFinite() && it > 1e-6f) it else 1f }
-                    val gap = (chartW / n) * 0.28f
-                    val barW = ((chartW / n) - gap).coerceAtLeast(1.6.dp.toPx())
-                    val bandTop = padTop + chartH * 0.62f
-                    val bandH = (plotBottom - bandTop).coerceAtLeast(1f)
-                    rates.forEachIndexed { i, rate ->
-                        if (!rate.isFinite() || rate <= 0f) return@forEachIndexed
-                        val isSpike = spikes.getOrElse(i) { false }
-                        val frac = (rate / maxRate).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
-                        val heightFrac = if (isSpike) frac else frac * 0.7f
-                        val barH = (bandH * heightFrac).coerceAtLeast(1.dp.toPx())
-                        val top = plotBottom - barH
-                        val left = xOf(s.points[i].t) - barW / 2f
-                        if (!left.isFinite() || !top.isFinite()) return@forEachIndexed
-                        drawRoundRect(
-                            color = c.copy(alpha = if (isSpike) 0.42f else 0.16f),
-                            topLeft = Offset(left, top),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
-                        )
-                    }
-                }
-
-                fillSeries?.takeIf { it.points.count { p -> p.score.isFinite() } >= 2 }?.let { s ->
-                    val c = moverColor(s.colorIndex)
-                    val line = linePath(s)
-                    val first = s.points.firstOrNull { it.score.isFinite() } ?: return@let
-                    val last = s.points.lastOrNull { it.score.isFinite() } ?: return@let
-                    val fill = Path().apply {
-                        addPath(line)
-                        lineTo(xOf(last.t), plotBottom)
-                        lineTo(xOf(first.t), plotBottom)
-                        close()
-                    }
-                    drawPath(
-                        fill,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(c.copy(alpha = 0.20f), c.copy(alpha = 0.02f)),
-                            startY = padTop,
-                            endY = size.height,
-                        ),
-                    )
-                }
-
-                val focusedId = fillSeries?.id
-                val ordered = series.sortedBy { it.id == focusedId }
-                for (s in ordered) {
-                    if (s.points.count { it.score.isFinite() } < 2) continue
-                    val c = moverColor(s.colorIndex)
-                    val focused = s.id == focusedId
-                    val alpha = if (focused) 1f else 0.78f
-                    val strokeW = if (focused) 2.8.dp.toPx() else 1.8.dp.toPx()
-                    val dash = if (s.measured) {
-                        null
-                    } else {
-                        PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
-                    }
-                    drawPath(
-                        linePath(s),
-                        color = c.copy(alpha = alpha),
-                        style = Stroke(
-                            width = strokeW,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = dash,
-                        ),
-                    )
-                    val last = s.points.lastOrNull { it.score.isFinite() } ?: continue
-                    val center = Offset(xOf(last.t), yOf(last.score))
-                    if (!center.x.isFinite() || !center.y.isFinite()) continue
-                    if (focused) {
-                        drawCircle(
-                            color = colors.surfaceContainerLow,
-                            radius = 5.dp.toPx(),
-                            center = center,
-                        )
-                    }
-                    drawCircle(
-                        color = c.copy(alpha = alpha),
-                        radius = if (focused) 3.4.dp.toPx() else 2.4.dp.toPx(),
-                        center = center,
-                    )
-                }
+            if (chartStyle == ChartStyle.DOTS) {
+                MoversDotMatrixCanvas(
+                    series = series,
+                    selectedId = fillSeries?.id,
+                    windowStart = chart.windowStart,
+                    windowEnd = chart.windowEnd,
+                    deltaMode = deltaMode,
+                    isLight = isLight,
+                    onSelect = onSelect,
+                )
+            } else {
+                MoversClassicLineCanvas(
+                    series = series,
+                    fillSeries = fillSeries,
+                    windowStart = chart.windowStart,
+                    windowEnd = chart.windowEnd,
+                    deltaMode = deltaMode,
+                    isLight = isLight,
+                    onSelect = onSelect,
+                )
             }
 
             Row(
@@ -560,11 +485,12 @@ fun MoversChart(
                 Text(axis.third, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 series.forEach { s ->
                     MoverTimeRow(
                         series = s,
                         selected = s.id == (selectedId ?: fillSeries?.id),
+                        isLight = isLight,
                         onClick = { onSelect(s) },
                     )
                 }
@@ -572,11 +498,370 @@ fun MoversChart(
 
             if (anyEstimated) {
                 Text(
-                    "Dashed lines are estimated",
+                    if (chartStyle == ChartStyle.DOTS) "Sparser dots are estimated" else "Dashed lines are estimated",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Coloured dot-matrix Movers canvas (~150dp tall, full width).
+ * Single short reveal on open (respecting [LocalReduceMotion]), batched via [DotLevels].
+ */
+@Composable
+private fun MoversDotMatrixCanvas(
+    series: List<MoverSeries>,
+    selectedId: String?,
+    windowStart: Long,
+    windowEnd: Long,
+    deltaMode: Boolean,
+    isLight: Boolean,
+    onSelect: (MoverSeries) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
+    val reveal = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            reveal.snapTo(1f)
+        } else {
+            reveal.animateTo(1f, tween(durationMillis = 240))
+        }
+    }
+
+    val unlitBatch = remember { DotLevels(2) }
+    val fillBatch = remember { DotLevels(3) }
+    val dimBatches = remember { Array(5) { DotLevels(2) } }
+    val selBatch = remember { DotLevels(2) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(150.dp),
+    ) {
+        val pitchDp = 5.0f
+        val cols = (maxWidth.value / pitchDp).toInt().coerceIn(28, 76)
+        val rows = (maxHeight.value / pitchDp).toInt().coerceIn(20, 32)
+        val grid = remember(series, selectedId, windowStart, windowEnd, cols, rows, deltaMode) {
+            composeMoversDotGrid(
+                series = series,
+                selectedId = selectedId,
+                windowStart = windowStart,
+                windowEnd = windowEnd,
+                cols = cols,
+                rows = rows,
+                deltaMode = deltaMode,
+            )
+        }
+        val selectedSeries = series.firstOrNull { it.id == selectedId } ?: series.first()
+        val selectedColorIdx = selectedSeries.colorIndex.floorMod(5)
+
+        val x0 = windowStart.toFloat()
+        val x1 = windowEnd.toFloat().coerceAtLeast(x0 + 1f)
+        val yMin = grid.yMin
+        val ySpan = (grid.yMax - grid.yMin).finiteSpan()
+
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .pointerInput(series, x0, x1, yMin, ySpan) {
+                    detectTapGestures { offset ->
+                        val padX = 4.dp.toPx()
+                        val padY = 4.dp.toPx()
+                        val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+                        val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+                        var best: MoverSeries? = null
+                        var bestDist = Float.MAX_VALUE
+                        for (s in series) {
+                            for (p in s.points) {
+                                if (!p.score.isFinite()) continue
+                                val lx = padX + xFrac(p.t.toFloat(), x0, x1) * chartW
+                                val ly = padY + chartH * (1f - yFrac(p.score, yMin, ySpan))
+                                val dx = offset.x - lx
+                                val dy = offset.y - ly
+                                val d = dx * dx + dy * dy
+                                if (d < bestDist) {
+                                    bestDist = d
+                                    best = s
+                                }
+                            }
+                        }
+                        best?.let(onSelect)
+                    }
+                },
+        ) {
+            if (grid.isEmpty) return@Canvas
+            val padX = 4.dp.toPx()
+            val padY = 4.dp.toPx()
+            val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+            val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+            val cellW = chartW / grid.cols
+            val cellH = chartH / grid.rows
+            val step = minOf(cellW, cellH)
+            val dotDiam = (step * 0.62f).coerceIn(1.8.dp.toPx(), 3.6.dp.toPx())
+            val maxRevealCol = ((grid.cols * reveal.value).toInt()).coerceIn(0, grid.cols)
+
+            unlitBatch.clear()
+            fillBatch.clear()
+            selBatch.clear()
+            for (i in 0 until 5) dimBatches[i].clear()
+
+            var endpointX = Float.NaN
+            var endpointY = Float.NaN
+            var endpointColor = selectedSeries.colorIndex
+
+            for (r in 0 until grid.rows) {
+                val cy = size.height - padY - (r + 0.5f) * cellH
+                for (c in 0 until grid.cols) {
+                    val cx = padX + (c + 0.5f) * cellW
+                    val idx = r * grid.cols + c
+                    val cIdx = grid.colorIndex[idx]
+                    if (cIdx < 0 || c >= maxRevealCol) {
+                        unlitBatch.add(0.15f, cx, cy)
+                        continue
+                    }
+                    val f = grid.flags[idx].toInt()
+                    val isSelected = (f and MoversDotFlags.SELECTED.toInt()) != 0
+                    val isFill = (f and MoversDotFlags.FILL.toInt()) != 0
+                    val isMeasured = (f and MoversDotFlags.MEASURED.toInt()) != 0
+                    val isEndpoint = (f and MoversDotFlags.ENDPOINT.toInt()) != 0
+
+                    when {
+                        isFill -> {
+                            val verticalFrac = (r + 1f) / grid.rows
+                            fillBatch.add(verticalFrac, cx, cy)
+                        }
+                        isSelected && isEndpoint -> {
+                            endpointX = cx
+                            endpointY = cy
+                            endpointColor = cIdx
+                        }
+                        isSelected -> {
+                            selBatch.add(if (isMeasured) 1f else 0.35f, cx, cy)
+                        }
+                        else -> {
+                            val slot = cIdx.floorMod(5)
+                            dimBatches[slot].add(if (isMeasured) 0.9f else 0.2f, cx, cy)
+                        }
+                    }
+                }
+            }
+
+            // 1) Very faint dot grid.
+            unlitBatch.flush(
+                this,
+                colors.onSurfaceVariant,
+                { if (isLight) 0.09f else 0.08f },
+                { dotDiam * 0.55f },
+            )
+            // 2) Soft dotted fill under selected curve.
+            fillBatch.flush(
+                this,
+                moverColor(selectedSeries.colorIndex, isLight),
+                { (if (isLight) 0.14f else 0.12f) + 0.24f * it },
+                { dotDiam * (0.58f + 0.14f * it) },
+            )
+            // 3) Non-selected series curves (thinner & dimmer).
+            for (slot in 0 until 5) {
+                if (slot == selectedColorIdx && dimBatches[slot].size() > 0) {
+                    // Nothing to skip; if another series mapped to slot it draws here.
+                }
+                dimBatches[slot].flush(
+                    this,
+                    moverColor(slot, isLight),
+                    { 0.36f + 0.28f * it },
+                    { dotDiam * (0.68f + 0.14f * it) },
+                )
+            }
+            // 4) Selected curve (brightest & boldest).
+            selBatch.flush(
+                this,
+                moverColor(selectedSeries.colorIndex, isLight),
+                { 0.65f + 0.35f * it },
+                { dotDiam * (0.92f + 0.16f * it) },
+            )
+            // 5) Larger endpoint dot for selected curve.
+            if (endpointX.isFinite() && endpointY.isFinite()) {
+                val c = moverColor(endpointColor, isLight)
+                drawCircle(
+                    color = colors.surfaceContainerLow,
+                    radius = (dotDiam * 0.95f).coerceAtLeast(3.2.dp.toPx()),
+                    center = Offset(endpointX, endpointY),
+                )
+                drawCircle(
+                    color = c,
+                    radius = (dotDiam * 0.72f).coerceAtLeast(2.4.dp.toPx()),
+                    center = Offset(endpointX, endpointY),
+                )
+            }
+        }
+    }
+}
+
+/** Classic Bars / Line Movers drawing preserved when chart style is Bars or Line. */
+@Composable
+private fun MoversClassicLineCanvas(
+    series: List<MoverSeries>,
+    fillSeries: MoverSeries?,
+    windowStart: Long,
+    windowEnd: Long,
+    deltaMode: Boolean,
+    isLight: Boolean,
+    onSelect: (MoverSeries) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val x0 = windowStart.toFloat()
+    val x1 = windowEnd.toFloat().coerceAtLeast(x0 + 1f)
+    val yBounds = remember(series, deltaMode) { yBounds(series, deltaMode) }
+    val yMin = yBounds.first
+    val yMax = yBounds.second
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(152.dp)
+            .pointerInput(series, x0, x1, yMin, yMax) {
+                detectTapGestures { offset ->
+                    val padX = 8.dp.toPx()
+                    val padTop = 10.dp.toPx()
+                    val padBottom = 8.dp.toPx()
+                    val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+                    val ySpan = (yMax - yMin).finiteSpan()
+                    var best: MoverSeries? = null
+                    var bestDist = Float.MAX_VALUE
+                    for (s in series) {
+                        for (p in s.points) {
+                            if (!p.score.isFinite()) continue
+                            val lx = padX + xFrac(p.t.toFloat(), x0, x1) * chartW
+                            val ly = padTop + chartH * (1f - yFrac(p.score, yMin, ySpan))
+                            val dx = offset.x - lx
+                            val dy = offset.y - ly
+                            val d = dx * dx + dy * dy
+                            if (d < bestDist) {
+                                bestDist = d
+                                best = s
+                            }
+                        }
+                    }
+                    best?.let(onSelect)
+                }
+            },
+    ) {
+        val padX = 8.dp.toPx()
+        val padTop = 10.dp.toPx()
+        val padBottom = 8.dp.toPx()
+        val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+        val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+        val ySpan = (yMax - yMin).finiteSpan()
+        val plotBottom = size.height - padBottom
+
+        fun xOf(t: Long): Float = padX + xFrac(t.toFloat(), x0, x1) * chartW
+        fun yOf(v: Double): Float = padTop + chartH * (1f - yFrac(v, yMin, ySpan))
+
+        fun linePath(s: MoverSeries): Path = Path().apply {
+            var started = false
+            for (p in s.points) {
+                if (!p.score.isFinite()) continue
+                val x = xOf(p.t)
+                val y = yOf(p.score)
+                if (!x.isFinite() || !y.isFinite()) continue
+                if (!started) {
+                    moveTo(x, y)
+                    started = true
+                } else {
+                    lineTo(x, y)
+                }
+            }
+        }
+
+        val grid = colors.onSurface.copy(alpha = 0.08f)
+        for (frac in listOf(0.25f, 0.5f, 0.75f)) {
+            val y = padTop + chartH * (1f - frac)
+            drawLine(color = grid, start = Offset(padX, y), end = Offset(size.width - padX, y), strokeWidth = 1.dp.toPx())
+        }
+        if (yMin <= 0.0 && yMax >= 0.0) {
+            val y = yOf(0.0)
+            if (y.isFinite()) {
+                drawLine(color = colors.onSurface.copy(alpha = 0.22f), start = Offset(padX, y), end = Offset(size.width - padX, y), strokeWidth = 1.dp.toPx())
+            }
+        }
+
+        fillSeries?.takeIf { it.rates.isNotEmpty() && it.rates.size == it.points.size }?.let { s ->
+            val c = moverColor(s.colorIndex, isLight)
+            val rates = s.rates
+            val spikes = s.spikeMask
+            val n = s.points.size
+            val maxRate = (rates.maxOfOrNull { if (it.isFinite()) it else 0f } ?: 1f)
+                .let { if (it.isFinite() && it > 1e-6f) it else 1f }
+            val gap = (chartW / n) * 0.28f
+            val barW = ((chartW / n) - gap).coerceAtLeast(1.6.dp.toPx())
+            val bandTop = padTop + chartH * 0.62f
+            val bandH = (plotBottom - bandTop).coerceAtLeast(1f)
+            rates.forEachIndexed { i, rate ->
+                if (!rate.isFinite() || rate <= 0f) return@forEachIndexed
+                val isSpike = spikes.getOrElse(i) { false }
+                val frac = (rate / maxRate).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+                val heightFrac = if (isSpike) frac else frac * 0.7f
+                val barH = (bandH * heightFrac).coerceAtLeast(1.dp.toPx())
+                val top = plotBottom - barH
+                val left = xOf(s.points[i].t) - barW / 2f
+                if (!left.isFinite() || !top.isFinite()) return@forEachIndexed
+                drawRoundRect(
+                    color = c.copy(alpha = if (isSpike) 0.42f else 0.16f),
+                    topLeft = Offset(left, top),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                )
+            }
+        }
+
+        fillSeries?.takeIf { it.points.count { p -> p.score.isFinite() } >= 2 }?.let { s ->
+            val c = moverColor(s.colorIndex, isLight)
+            val line = linePath(s)
+            val first = s.points.firstOrNull { it.score.isFinite() } ?: return@let
+            val last = s.points.lastOrNull { it.score.isFinite() } ?: return@let
+            val fill = Path().apply {
+                addPath(line)
+                lineTo(xOf(last.t), plotBottom)
+                lineTo(xOf(first.t), plotBottom)
+                close()
+            }
+            drawPath(
+                fill,
+                brush = Brush.verticalGradient(
+                    colors = listOf(c.copy(alpha = 0.20f), c.copy(alpha = 0.02f)),
+                    startY = padTop,
+                    endY = size.height,
+                ),
+            )
+        }
+
+        val focusedId = fillSeries?.id
+        val ordered = series.sortedBy { it.id == focusedId }
+        for (s in ordered) {
+            if (s.points.count { it.score.isFinite() } < 2) continue
+            val c = moverColor(s.colorIndex, isLight)
+            val focused = s.id == focusedId
+            val alpha = if (focused) 1f else 0.78f
+            val strokeW = if (focused) 2.8.dp.toPx() else 1.8.dp.toPx()
+            val dash = if (s.measured) null else PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
+            drawPath(
+                linePath(s),
+                color = c.copy(alpha = alpha),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash),
+            )
+            val last = s.points.lastOrNull { it.score.isFinite() } ?: continue
+            val center = Offset(xOf(last.t), yOf(last.score))
+            if (!center.x.isFinite() || !center.y.isFinite()) continue
+            if (focused) {
+                drawCircle(color = colors.surfaceContainerLow, radius = 5.dp.toPx(), center = center)
+            }
+            drawCircle(color = c.copy(alpha = alpha), radius = if (focused) 3.4.dp.toPx() else 2.4.dp.toPx(), center = center)
         }
     }
 }
@@ -629,19 +914,21 @@ private fun ModeChip(
     )
 }
 
+/** Tight legend row with a small row of 3 dots in the story's colour and its real gain. */
 @Composable
 private fun MoverTimeRow(
     series: MoverSeries,
     selected: Boolean,
+    isLight: Boolean,
     onClick: () -> Unit,
 ) {
-    val swatch = moverColor(series.colorIndex)
+    val swatch = moverColor(series.colorIndex, isLight)
     val colors = MaterialTheme.colorScheme
     val deltaLabel = signedCompact(series.delta)
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .background(if (selected) swatch.copy(alpha = 0.14f) else Color.Transparent)
             .semantics {
@@ -652,19 +939,23 @@ private fun MoverTimeRow(
                     if (!series.measured) append(", estimated")
                 }
             }
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            Modifier
-                .width(if (selected) 4.dp else 8.dp)
-                .height(if (selected) 18.dp else 8.dp)
-                .background(swatch, if (selected) RoundedCornerShape(2.dp) else CircleShape),
-        )
+        Canvas(Modifier.width(18.dp).height(6.dp)) {
+            val r = if (selected) 2.2.dp.toPx() else 1.7.dp.toPx()
+            val cy = size.height / 2f
+            val step = size.width / 3f
+            for (i in 0 until 3) {
+                val alpha = if (selected) 1f else if (i == 1) 0.9f else 0.55f
+                drawCircle(swatch.copy(alpha = alpha), r, Offset((i + 0.5f) * step, cy))
+            }
+        }
         Text(
             series.title,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -679,7 +970,7 @@ private fun MoverTimeRow(
         }
         Text(
             deltaLabel,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = swatch,
             maxLines = 1,
@@ -695,13 +986,13 @@ private fun peakLabel(series: List<MoverSeries>, deltaMode: Boolean): String? {
         }
     }
     if (!peak.isFinite()) return null
-    val text = TrendingCore.fmtCompact(peak)
+    val text = formatCompactCount(peak)
     return if (deltaMode && peak >= 0.0) "peak +$text" else "peak $text"
 }
 
 private fun signedCompact(delta: Double): String {
     val value = if (delta.isFinite()) delta else 0.0
-    val text = TrendingCore.fmtCompact(kotlin.math.abs(value))
+    val text = formatCompactCount(kotlin.math.abs(value))
     return when {
         value > 0.0 -> "+$text"
         value < 0.0 -> "-$text"
@@ -727,7 +1018,6 @@ private fun yBounds(series: List<MoverSeries>, deltaMode: Boolean): Pair<Double,
     return lo to (lo + (hi - lo).finiteSpan())
 }
 
-/** Fraction across the window. Non-finite inputs draw at the start. */
 private fun xFrac(t: Float, x0: Float, x1: Float): Float {
     val span = x1 - x0
     if (!t.isFinite() || !span.isFinite() || span == 0f) return 0f
@@ -735,7 +1025,6 @@ private fun xFrac(t: Float, x0: Float, x1: Float): Float {
     return if (frac.isFinite()) frac.coerceIn(0f, 1f) else 0f
 }
 
-/** Fraction up the plot. Non-finite scores sit on the baseline. */
 private fun yFrac(v: Double, yMin: Double, ySpan: Double): Float {
     if (!v.isFinite() || !yMin.isFinite() || !ySpan.isFinite() || ySpan == 0.0) return 0f
     val frac = ((v - yMin) / ySpan).toFloat()

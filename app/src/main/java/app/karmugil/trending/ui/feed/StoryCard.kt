@@ -95,7 +95,6 @@ import app.karmugil.trending.logic.repoDescriptionLine
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
 import app.karmugil.trending.ui.AppIcons
-import app.karmugil.trending.ui.CompactDotSpark
 import app.karmugil.trending.ui.LocalReduceMotion
 import app.karmugil.trending.ui.StoryGrowthSpark
 import app.karmugil.trending.ui.whyCaption
@@ -120,6 +119,7 @@ internal fun StoryCard(
     swipeActions: Boolean,
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
+    maxListGain: Double = 0.0,
     read: Boolean,
     saved: Boolean,
     highlight: Boolean = false,
@@ -401,8 +401,8 @@ internal fun StoryCard(
                     .padding(
                         start = 10.dp + barWidth,
                         end = 12.dp,
-                        top = if (compact) 10.dp else 12.dp,
-                        bottom = if (compact) 10.dp else 12.dp,
+                        top = if (compact) 8.dp else 12.dp,
+                        bottom = if (compact) 8.dp else 12.dp,
                     ),
                 verticalAlignment = Alignment.Top,
             ) {
@@ -431,6 +431,8 @@ internal fun StoryCard(
                         faded = faded,
                         accent = accent,
                         chartStyle = chartStyle,
+                        chartMethod = chartMethod,
+                        maxListGain = maxListGain,
                         titleMaxLines = cardTitleMaxLines(density.fontScale),
                         onOpenComments = { onOpen(story.talk, story.id) },
                         onLongPress = onLongPress,
@@ -450,6 +452,7 @@ internal fun StoryCard(
                         accent = accent,
                         chartStyle = chartStyle,
                         chartMethod = chartMethod,
+                        maxListGain = maxListGain,
                         onOpenComments = { onOpen(story.talk, story.id) },
                         onLongPress = onLongPress,
                         onToggleSaved = onToggleSaved,
@@ -475,6 +478,8 @@ private fun CompactCardBody(
     faded: Color,
     accent: Color,
     chartStyle: ChartStyle,
+    chartMethod: ChartMethod,
+    maxListGain: Double,
     titleMaxLines: Int,
     onOpenComments: () -> Unit,
     onLongPress: () -> Unit,
@@ -510,93 +515,94 @@ private fun CompactCardBody(
         if (!hn) repoDescriptionLine(story) else ""
     }
 
-    Row(
+    Column(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Column(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
+        Text(
+            story.title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
+            color = if (read) faded else colors.onSurface,
+            maxLines = titleMaxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (repoDesc.isNotEmpty()) {
             Text(
-                story.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
-                color = if (read) faded else colors.onSurface,
-                maxLines = titleMaxLines,
+                repoDesc,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (read) faded else colors.onSurfaceVariant,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (repoDesc.isNotEmpty()) {
-                Text(
-                    repoDesc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (read) faded else colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        }
+        val badge = if (!read) badges.firstOrNull() else null
+        if (badge != null) {
+            BadgePill(badge = badge, pulseState = pulseState)
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Site/language shortens first so age and points stay visible even at font scale 1.5.
+            Row(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (siteText.isNotEmpty()) {
+                    Text(
+                        siteText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = faded,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (statsText.isNotEmpty()) {
+                    Text(
+                        text = if (siteText.isNotEmpty()) " · $statsText" else statsText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = faded,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (hn && story.talk.isNotEmpty()) {
+                val comments = story.extra.toInt()
+                val commentText = if (comments > 0) "$comments" else "0"
+                CompactCommentAction(
+                    text = commentText,
+                    tint = faded,
+                    contentDescription = if (comments == 1) "1 comment, open" else "$comments comments, open",
+                    onClick = onOpenComments,
+                    onLongPress = onLongPress,
                 )
             }
-            val badge = if (!read) badges.firstOrNull() else null
-            if (badge != null) {
-                BadgePill(badge = badge, pulseState = pulseState)
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // Site/language shortens first so age and points stay visible even at font scale 1.5.
-                Row(
-                    modifier = Modifier.weight(1f, fill = false),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (siteText.isNotEmpty()) {
-                        Text(
-                            siteText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = faded,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    if (statsText.isNotEmpty()) {
-                        Text(
-                            text = if (siteText.isNotEmpty()) " · $statsText" else statsText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = faded,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                if (hn && story.talk.isNotEmpty()) {
-                    val comments = story.extra.toInt()
-                    val commentText = if (comments > 0) "$comments" else "0"
-                    CompactCommentAction(
-                        text = commentText,
-                        tint = faded,
-                        contentDescription = if (comments == 1) "1 comment, open" else "$comments comments, open",
-                        onClick = onOpenComments,
-                        onLongPress = onLongPress,
-                    )
-                }
-                if (saved) {
-                    Icon(
-                        AppIcons.Bookmark,
-                        contentDescription = "Saved",
-                        tint = if (read) faded else colors.primary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
+            if (saved) {
+                Icon(
+                    AppIcons.Bookmark,
+                    contentDescription = "Saved",
+                    tint = if (read) faded else colors.primary,
+                    modifier = Modifier.size(13.dp),
+                )
             }
         }
-
         if (chartStyle != ChartStyle.OFF) {
-            CompactDotSpark(
+            StoryGrowthSpark(
                 story = story,
+                style = chartStyle,
+                allowEstimate = chartMethod.allowEstimate,
                 nowSec = ui.nowSec,
+                hours = if (ui.spikes) ui.spikesCreatedWithin else ui.hours,
+                clampToWindow = ui.spikes,
                 color = if (read) faded else accent,
+                trackColor = colors.onSurfaceVariant.copy(alpha = if (read) 0.10f else 0.14f),
+                maxListGain = maxListGain,
+                compact = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
     }
@@ -617,6 +623,7 @@ private fun ComfortableCardBody(
     accent: Color,
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
+    maxListGain: Double,
     onOpenComments: () -> Unit,
     onLongPress: () -> Unit,
     onToggleSaved: () -> Unit,
@@ -770,6 +777,8 @@ private fun ComfortableCardBody(
                 clampToWindow = ui.spikes,
                 color = if (read) faded else accent,
                 trackColor = colors.onSurfaceVariant.copy(alpha = if (read) 0.10f else 0.14f),
+                maxListGain = maxListGain,
+                compact = false,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }

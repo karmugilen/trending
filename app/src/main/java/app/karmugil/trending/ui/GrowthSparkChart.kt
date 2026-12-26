@@ -3,13 +3,13 @@ package app.karmugil.trending.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -28,20 +28,52 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.GrowthSeries
+import app.karmugil.trending.logic.SpeedLevel
 import app.karmugil.trending.logic.Story
-import app.karmugil.trending.logic.compactMeasuredGrowth
-import app.karmugil.trending.logic.dotColumnHeights
+import app.karmugil.trending.logic.buildDotChartColumns
+import app.karmugil.trending.logic.estimateHeightScale
+import app.karmugil.trending.logic.formatCompactCount
 import app.karmugil.trending.logic.growthSeries
+import app.karmugil.trending.logic.storyDisplayGain
 
 /**
- * Full-width score-over-time chart used on comfortable story cards.
+ * 4-step cool-to-warm speed ramp: slow (teal/blue) -> medium (green/yellow) ->
+ * fast (orange) -> burst (red/pink). Light themes use darker saturated variants
+ * so every dot remains readable on white/cream surfaces.
+ */
+internal fun speedRampColors(isLight: Boolean): Array<Color> = if (isLight) {
+    arrayOf(
+        Color(0xFF00796B), // slow: deep teal
+        Color(0xFF558B2F), // medium: rich olive-green
+        Color(0xFFE65100), // fast: deep orange
+        Color(0xFFD81B60), // burst: vivid crimson-pink
+    )
+} else {
+    arrayOf(
+        Color(0xFF26C6DA), // slow: cyan-teal
+        Color(0xFFC0CA33), // medium: lime-yellow
+        Color(0xFFFF9800), // fast: amber-orange
+        Color(0xFFFF4081), // burst: pink-red
+    )
+}
+
+/**
+ * Full-width growth chart strip for compact cards (~32dp, 7 rows) and
+ * comfortable cards (~56dp, 10 rows, with time axis).
+ *
+ * - Measured series use the 4-colour cool-to-warm speed ramp with larger endpoint dot.
+ * - Estimated series draw in one muted colour scaled by gain against [maxListGain],
+ *   labelled "est.", and hidden below tiny gains (1-2 pts) or when [allowEstimate] is false.
+ * - Bars and Line styles keep working at both compact and comfortable heights.
  */
 @Composable
 internal fun StoryGrowthSpark(
@@ -52,168 +84,298 @@ internal fun StoryGrowthSpark(
     hours: Int,
     color: Color,
     trackColor: Color,
+    maxListGain: Double = 0.0,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
     clampToWindow: Boolean = false,
 ) {
+    if (style == ChartStyle.OFF) return
     val series = remember(
         story.id, story.spark, story.sparkline, story.score, story.extra,
         story.meta, story.heat, story.flags, story.t, nowSec / 60, hours, clampToWindow, allowEstimate,
     ) {
         growthSeries(story, nowSec, allowEstimate)
     }
-    val unit = if (story.id.startsWith("gh:")) "stars" else "points"
+    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return
+
+    val rows = if (compact) 7 else 10
+    val heightScale = remember(series.measured, story.id, story.score, story.extra, maxListGain, rows) {
+        if (series.measured) 1f else estimateHeightScale(storyDisplayGain(story), maxListGain, rows)
+    }
+    if (!series.measured && heightScale <= 0f) return
+
+    val unit = if (story.id.startsWith("gh:") || story.id.startsWith("ts:")) "stars" else "points"
     val startLabel = remember(story.id, story.t, hours, clampToWindow, nowSec / 60) {
         sparkTimeStartLabel(story, hours, nowSec, clampToWindow)
     }
     val midLabel = remember(story.id, story.t, hours, clampToWindow, nowSec / 60) {
         sparkTimeMidLabel(story, hours, nowSec, clampToWindow)
     }
-    GrowthSparkChart(
-        series = series,
-        style = style,
-        unit = unit,
-        startLabel = startLabel,
-        midLabel = midLabel,
-        endLabel = "now",
-        color = color,
-        trackColor = trackColor,
-        modifier = modifier,
-    )
+
+    if (style == ChartStyle.DOTS) {
+        DetailedDotMatrixChart(
+            series = series,
+            unit = unit,
+            startLabel = startLabel,
+            midLabel = midLabel,
+            endLabel = "now",
+            rows = rows,
+            chartHeight = if (compact) 32.dp else 56.dp,
+            heightScale = heightScale,
+            showTimeLabels = !compact,
+            modifier = modifier,
+        )
+    } else {
+        GrowthSparkChart(
+            series = series,
+            style = style,
+            unit = unit,
+            startLabel = startLabel,
+            midLabel = midLabel,
+            endLabel = "now",
+            color = color,
+            trackColor = trackColor,
+            chartHeight = if (compact) 32.dp else 48.dp,
+            showTimeLabels = !compact,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
- * Compact 56 x 24 dp dot-matrix spark for compact story cards.
- * Drawn ONLY when [story] has real recorded snapshot history with enough points
- * to form a shape (never synthetic estimates).
+ * Full-width detailed coloured dot-matrix chart.
+ * Precomputes all columns in [remember] and draws in batched [DotLevels] calls
+ * with zero per-dot allocations during draw.
  */
 @Composable
-internal fun CompactDotSpark(
-    story: Story,
-    nowSec: Long,
-    color: Color,
+internal fun DetailedDotMatrixChart(
+    series: GrowthSeries,
+    unit: String,
+    startLabel: String,
+    midLabel: String,
+    endLabel: String,
+    rows: Int,
+    chartHeight: Dp,
+    heightScale: Float,
+    showTimeLabels: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val series = remember(
-        story.id, story.spark, story.score, story.t, nowSec / 60,
-    ) {
-        compactMeasuredGrowth(story, nowSec)
-    } ?: return
-
-    val sampled = remember(series) { downsampleSeries(series, maxCols = 10) }
     val colors = MaterialTheme.colorScheme
-    val spikeColor = colors.tertiary
+    val isLight = colors.background.luminance() > 0.5f
+    val ramp = remember(isLight) { speedRampColors(isLight) }
+    val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
-    val levels = remember { DotLevels(6) }
 
-    Canvas(
-        modifier
-            .size(width = 56.dp, height = 24.dp)
-            .semantics { contentDescription = "Growth chart" },
-    ) {
-        val cols = sampled.cumulative.size
-        if (cols < 2) return@Canvas
-        val rows = 5
-        val padX = 1.dp.toPx()
-        val padY = 1.dp.toPx()
-        val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-        val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
-        val cellW = chartW / cols
-        val cellH = chartH / rows
-        val dotStep = minOf(cellW, cellH)
-        val dotDiameter = (dotStep * 0.56f).coerceIn(1.8.dp.toPx(), 3.4.dp.toPx())
-        val heights = dotColumnHeights(sampled.cumulative, rows)
-
-        // Faint unlit grid dots.
-        levels.clear()
-        for (c in 0 until cols) {
-            val lit = heights[c]
-            val cx = padX + (c + 0.5f) * cellW
-            for (r in lit until rows) {
-                val cy = size.height - padY - (r + 0.5f) * cellH
-                levels.add(0.2f, cx, cy)
-            }
+    val deltaText = remember(series.delta, series.cumulative.lastOrNull()) {
+        val d = series.delta
+        when {
+            d.isFinite() && d >= 1f -> "+${formatCompactCount(d.toDouble())}"
+            d.isFinite() && d > 0f -> "+${"%.1f".format(d)}"
+            else -> "+${formatCompactCount((series.cumulative.lastOrNull() ?: 0f).toDouble())}"
         }
-        levels.flush(this, unlitColor, { 0.14f }, { dotDiameter * 0.72f })
+    }
+    val a11yDescription = remember(unit, deltaText, startLabel, endLabel, series.measured) {
+        buildString {
+            append("$unit growth, $deltaText, $startLabel to $endLabel")
+            if (!series.measured) append(", estimated")
+        }
+    }
 
-        // Lit regular columns.
-        var lastTopCenter: Offset? = null
-        var lastTopSpike = false
-        levels.clear()
-        for (c in 0 until cols) {
-            val lit = heights[c]
-            val isSpike = sampled.spikeMask.getOrElse(c) { false }
-            val isLast = c == cols - 1
-            val cx = padX + (c + 0.5f) * cellW
-            for (r in 0 until lit) {
-                val cy = size.height - padY - (r + 0.5f) * cellH
-                if (isLast && r == lit - 1) {
-                    lastTopCenter = Offset(cx, cy)
-                    lastTopSpike = isSpike
-                } else if (!isSpike) {
-                    val bright = 0.45f + 0.55f * (r + 1f) / rows
-                    levels.add(bright, cx, cy)
+    val unlitBatch = remember { DotLevels(2) }
+    val speedBatches = remember { Array(4) { DotLevels(4) } }
+    val mutedBatch = remember { DotLevels(4) }
+
+    Column(
+        modifier = modifier.semantics { contentDescription = a11yDescription },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(chartHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val pitchDp = 4.6f
+                val cols = (maxWidth.value / pitchDp).toInt().coerceIn(18, 78)
+                val grid = remember(series, cols, rows, heightScale) {
+                    buildDotChartColumns(
+                        cumulative = series.cumulative,
+                        rates = series.rates,
+                        spikeMask = series.spikeMask,
+                        cols = cols,
+                        rows = rows,
+                        measured = series.measured,
+                        heightScale = heightScale,
+                    )
+                }
+
+                Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
+                    if (grid.isEmpty) return@Canvas
+                    val cCount = grid.size
+                    val padX = 1.dp.toPx()
+                    val padY = 1.dp.toPx()
+                    val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+                    val cellW = chartW / cCount
+                    val cellH = chartH / rows
+                    val step = minOf(cellW, cellH)
+                    val dotDiam = (step * 0.62f).coerceIn(1.6.dp.toPx(), 3.6.dp.toPx())
+
+                    // 1) Very faint unlit background dot matrix.
+                    unlitBatch.clear()
+                    for (c in 0 until cCount) {
+                        val lit = grid.heights[c]
+                        val cx = padX + (c + 0.5f) * cellW
+                        for (r in lit until rows) {
+                            val cy = size.height - padY - (r + 0.5f) * cellH
+                            unlitBatch.add(0.2f, cx, cy)
+                        }
+                    }
+                    unlitBatch.flush(this, unlitColor, { if (isLight) 0.11f else 0.10f }, { dotDiam * 0.68f })
+
+                    var tipCenter: Offset? = null
+                    var tipSpeed = SpeedLevel.SLOW.index
+
+                    if (!grid.measured) {
+                        // 2a) Estimated series: one muted colour at lower brightness.
+                        mutedBatch.clear()
+                        for (c in 0 until cCount) {
+                            val lit = grid.heights[c]
+                            if (lit <= 0) continue
+                            val cx = padX + (c + 0.5f) * cellW
+                            val isLast = c == cCount - 1
+                            for (r in 0 until lit) {
+                                val cy = size.height - padY - (r + 0.5f) * cellH
+                                if (isLast && r == lit - 1) {
+                                    tipCenter = Offset(cx, cy)
+                                } else {
+                                    val bright = 0.25f + 0.55f * (r + 1f) / rows
+                                    mutedBatch.add(bright, cx, cy)
+                                }
+                            }
+                        }
+                        mutedBatch.flush(
+                            this,
+                            mutedColor,
+                            { (if (isLight) 0.26f else 0.22f) + 0.26f * it },
+                            { dotDiam * (0.74f + 0.16f * it) },
+                        )
+                        val tip = tipCenter
+                        if (tip != null) {
+                            drawCircle(
+                                color = mutedColor.copy(alpha = 0.58f),
+                                radius = (dotDiam * 0.66f).coerceAtLeast(1.8.dp.toPx()),
+                                center = tip,
+                            )
+                        }
+                    } else {
+                        // 2b) Measured series: batched cool-to-warm speed colours.
+                        for (s in 0 until 4) speedBatches[s].clear()
+                        for (c in 0 until cCount) {
+                            val lit = grid.heights[c]
+                            if (lit <= 0) continue
+                            val spd = grid.speedLevels[c].coerceIn(0, 3)
+                            val cx = padX + (c + 0.5f) * cellW
+                            val isLast = c == cCount - 1
+                            for (r in 0 until lit) {
+                                val cy = size.height - padY - (r + 0.5f) * cellH
+                                if (isLast && r == lit - 1) {
+                                    tipCenter = Offset(cx, cy)
+                                    tipSpeed = spd
+                                } else {
+                                    val bright = 0.35f + 0.65f * (r + 1f) / rows
+                                    speedBatches[spd].add(bright, cx, cy)
+                                }
+                            }
+                        }
+                        for (s in 0 until 4) {
+                            speedBatches[s].flush(
+                                this,
+                                ramp[s],
+                                { 0.42f + 0.56f * it },
+                                { dotDiam * (0.78f + 0.22f * it) },
+                            )
+                        }
+                        val tip = tipCenter
+                        if (tip != null) {
+                            drawCircle(
+                                color = ramp[tipSpeed],
+                                radius = (dotDiam * 0.78f).coerceAtLeast(2.2.dp.toPx()),
+                                center = tip,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right-end gain label, coloured by peak speed (or muted + "est." for estimates).
+            val labelColumns = remember(series, rows, heightScale) {
+                buildDotChartColumns(
+                    cumulative = series.cumulative,
+                    rates = series.rates,
+                    spikeMask = series.spikeMask,
+                    cols = 24,
+                    rows = rows,
+                    measured = series.measured,
+                    heightScale = heightScale,
+                )
+            }
+            val labelColor = if (series.measured) {
+                ramp[labelColumns.peakSpeed.index]
+            } else {
+                mutedColor.copy(alpha = 0.72f)
+            }
+
+            Column(
+                modifier = Modifier.widthIn(min = 38.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = deltaText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = labelColor,
+                    maxLines = 1,
+                )
+                if (!series.measured) {
+                    Text(
+                        text = "est.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mutedColor.copy(alpha = 0.62f),
+                        maxLines = 1,
+                    )
                 }
             }
         }
-        levels.flush(this, color, { 0.38f + 0.58f * it }, { dotDiameter * (0.80f + 0.22f * it) })
 
-        // Spike columns in tertiary.
-        levels.clear()
-        for (c in 0 until cols) {
-            val lit = heights[c]
-            val isSpike = sampled.spikeMask.getOrElse(c) { false }
-            if (!isSpike) continue
-            val isLast = c == cols - 1
-            val cx = padX + (c + 0.5f) * cellW
-            for (r in 0 until lit) {
-                if (isLast && r == lit - 1) continue
-                val cy = size.height - padY - (r + 0.5f) * cellH
-                val bright = 0.5f + 0.5f * (r + 1f) / rows
-                levels.add(bright, cx, cy)
+        if (showTimeLabels) {
+            val axisColor = mutedColor.copy(alpha = 0.65f)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(end = 46.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(startLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
+                if (midLabel.isNotEmpty()) {
+                    Text(midLabel, style = MaterialTheme.typography.labelSmall, color = axisColor.copy(alpha = 0.75f), maxLines = 1)
+                }
+                Text(endLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
             }
         }
-        levels.flush(this, spikeColor, { 0.50f + 0.50f * it }, { dotDiameter * (0.84f + 0.22f * it) })
-
-        val tip = lastTopCenter
-        if (tip != null && tip.x.isFinite() && tip.y.isFinite()) {
-            drawCircle(
-                color = if (lastTopSpike) spikeColor else color,
-                radius = (dotDiameter * 0.68f).coerceAtLeast(1.8.dp.toPx()),
-                center = tip,
-            )
-        }
     }
-}
-
-private data class SampledDots(
-    val cumulative: List<Float>,
-    val spikeMask: List<Boolean>,
-)
-
-private fun downsampleSeries(series: GrowthSeries, maxCols: Int): SampledDots {
-    val n = series.cumulative.size
-    if (n <= maxCols) return SampledDots(series.cumulative, series.spikeMask)
-    val cum = ArrayList<Float>(maxCols)
-    val spikes = ArrayList<Boolean>(maxCols)
-    for (i in 0 until maxCols) {
-        val lo = (i * n) / maxCols
-        val hi = (((i + 1) * n) / maxCols).coerceIn(lo + 1, n)
-        val idx = if (i == maxCols - 1) n - 1 else (hi - 1)
-        cum.add(series.cumulative[idx])
-        var anySpike = false
-        for (j in lo until hi) {
-            if (series.spikeMask.getOrElse(j) { false }) {
-                anySpike = true
-                break
-            }
-        }
-        spikes.add(anySpike)
-    }
-    return SampledDots(cum, spikes)
 }
 
 /**
- * Shared growth chart used by HN/GitHub story cards and World Most-read.
+ * Shared growth chart used by Bars/Line styles and World Most-read.
  * Kept in package `app.karmugil.trending.ui` with its original signature for [worldFeedList].
  */
 @Composable
@@ -227,17 +389,22 @@ internal fun GrowthSparkChart(
     color: Color,
     trackColor: Color,
     modifier: Modifier = Modifier,
+    chartHeight: Dp = 48.dp,
+    showTimeLabels: Boolean = true,
 ) {
     if (series.cumulative.size < 2 || series.rates.size < 2) return
     if (!series.delta.isFinite() || series.delta < 1f) return
     if (style == ChartStyle.DOTS) {
-        DotGrowthChart(
+        DetailedDotMatrixChart(
             series = series,
             unit = unit,
             startLabel = startLabel,
             midLabel = midLabel,
             endLabel = endLabel,
-            color = color,
+            rows = if (showTimeLabels) 10 else 7,
+            chartHeight = if (showTimeLabels) 52.dp else chartHeight,
+            heightScale = 1f,
+            showTimeLabels = showTimeLabels,
             modifier = modifier,
         )
         return
@@ -245,9 +412,9 @@ internal fun GrowthSparkChart(
     val deltaText = remember(series.delta, series.cumulative.lastOrNull()) {
         val d = series.delta
         when {
-            d >= 1f -> "+${TrendingCore.fmtCompact(d.toDouble())}"
+            d >= 1f -> "+${formatCompactCount(d.toDouble())}"
             d > 0f -> "+${"%.1f".format(d)}"
-            else -> "+${TrendingCore.fmtCompact(series.cumulative.last().toDouble())}"
+            else -> "+${formatCompactCount(series.cumulative.last().toDouble())}"
         }
     }
     val estimateDim = if (series.measured) 1f else 0.48f
@@ -257,14 +424,17 @@ internal fun GrowthSparkChart(
 
     Column(
         modifier.semantics {
-            contentDescription = "$unit growth chart, $deltaText, ${series.spikeCount} spikes, $startLabel to $endLabel"
+            contentDescription = buildString {
+                append("$unit growth, $deltaText, $startLabel to $endLabel")
+                if (!series.measured) append(", estimated")
+            }
         },
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(chartHeight),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -385,40 +555,37 @@ internal fun GrowthSparkChart(
                     color = drawColor,
                     maxLines = 1,
                 )
-                when {
-                    !series.measured && series.spikeCount > 0 -> Text(
-                        "est. · ${series.spikeCount} spike${if (series.spikeCount == 1) "" else "s"}",
+                if (!series.measured) {
+                    Text(
+                        "est.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = color.copy(alpha = 0.55f),
+                        color = drawColor.copy(alpha = 0.65f),
                         maxLines = 1,
                     )
-                    series.spikeCount > 0 -> Text(
+                } else if (showTimeLabels && series.spikeCount > 0) {
+                    Text(
                         "${series.spikeCount} spike${if (series.spikeCount == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = spikeColor.copy(alpha = 0.9f),
                         maxLines = 1,
                     )
-                    !series.measured -> Text(
-                        "est.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = color.copy(alpha = 0.45f),
-                        maxLines = 1,
-                    )
                 }
             }
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(end = 50.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(startLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
-            if (midLabel.isNotEmpty()) {
-                Text(midLabel, style = MaterialTheme.typography.labelSmall, color = axisColor.copy(alpha = 0.75f), maxLines = 1)
+        if (showTimeLabels) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(end = 50.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(startLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
+                if (midLabel.isNotEmpty()) {
+                    Text(midLabel, style = MaterialTheme.typography.labelSmall, color = axisColor.copy(alpha = 0.75f), maxLines = 1)
+                }
+                Text(endLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
             }
-            Text(endLabel, style = MaterialTheme.typography.labelSmall, color = axisColor, maxLines = 1)
         }
     }
 }
