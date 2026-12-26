@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Features
+- Android: **Dot redesign** — dot-matrix growth charts (now the default, with a one-time upgrade from Bars), `DotRadar` catch-up header, `DotProgress` read bar, `DotSkeleton` loading cards, calm `DotLandscape` empty/welcome scenes, and a Reduce motion setting.
+- Android: **Bottom navigation** (Feed, Radar, Saved, Settings) with a dot-row active indicator, unread count badge on Radar, tap-Feed-to-scroll-top, preserved tab scroll/state, and a side rail on screens 700dp and wider.
+- Android: **Feed redesign** — compact story cards, filter sheet, card swipe actions, folded Movers chart, and mute word or site right from the story long-press sheet.
+- Android: **Radar catch-up page** — short `DotRadar` header that animates only while loading, `DotProgress` read counter, tighter cards, calm all-caught-up dot scene, and automatic refresh when returning to stale data.
+- Android: **Saved reading list** — search, sort (newest saved, oldest saved, most points), All / Unread / HN / GitHub filters using read marks, swipe-to-remove with Undo, and header count.
+- Android: **Settings & JSON Backup/Restore** — reorganized into Look, Feeds, Alerts, Interests and mutes, Data, and About; manage muted words/sites with duplicate detection; back up and restore settings, interests, mutes, stack, saved stories, and read marks through the system file picker (validated, 10 MB cap, merges saved & read marks by id).
+- Android: **World & Onboarding polish** — matching compact card style, `DotSkeleton` loading, `DotLandscape` empty/welcome art, and a short onboarding page introducing swipes and the bottom bar (existing onboarded users skip onboarding).
 - Android: **Shift** top tab fetches Trendshift engagements (Daily `/`, Weekly `/weekly`,
   Monthly `/monthly`) with Today / This week / This month chips; parses the embedded list
   on device and shows repos in the normal story list (opens on GitHub). Default on.
@@ -47,6 +54,7 @@
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
 ### Internal
+- Android: `MuteRules` prepares mute entries once per list and skips story normalization when no mutes are set.
 - Core: `gh_momentum` always applies engagement ranking + New/HN supplements for
   `ui:gh:off:*` slots; `gh_url` kind 3 is rising Search; HTML trending fetch path retired
   (`cargo test` covers engagement merge and fingerprint).

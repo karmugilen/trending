@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,8 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.R
@@ -59,7 +62,9 @@ fun LazyListScope.worldFeedList(
         feed == null && ui.trouble != null -> item(key = "worldError") {
             WorldErrorCard(ui.trouble, onRetry = onRetry, modifier = pad)
         }
-        feed == null -> items(5) { WorldSkeletonCard(pad.padding(bottom = 10.dp)) }
+        feed == null -> items(5) { index ->
+            WorldSkeletonCard(seed = index, modifier = pad.padding(bottom = 8.dp))
+        }
         feed.isEmpty -> item(key = "worldEmpty") {
             EmptyWorld(pad)
         }
@@ -69,7 +74,7 @@ fun LazyListScope.worldFeedList(
                     SectionHead(
                         title = stringResource(R.string.world_in_the_news),
                         note = stringResource(R.string.world_in_the_news_note),
-                        modifier = pad.padding(top = 16.dp, bottom = 8.dp),
+                        modifier = pad.padding(top = 14.dp, bottom = 6.dp),
                     )
                 }
                 itemsIndexed(feed.news.distinctBy { it.id }, key = { _, n -> n.id }) { _, item ->
@@ -78,7 +83,7 @@ fun LazyListScope.worldFeedList(
                         saved = item.id in saved,
                         onOpen = { onOpen(item.url, item.id) },
                         onToggleSaved = { onToggleSaved(item.toStory(ui.nowSec)) },
-                        modifier = pad.padding(bottom = 10.dp),
+                        modifier = pad.padding(bottom = 8.dp),
                     )
                 }
             }
@@ -87,7 +92,7 @@ fun LazyListScope.worldFeedList(
                     SectionHead(
                         title = stringResource(R.string.world_most_read),
                         note = stringResource(R.string.world_most_read_note),
-                        modifier = pad.padding(top = 8.dp, bottom = 8.dp),
+                        modifier = pad.padding(top = 8.dp, bottom = 6.dp),
                     )
                 }
                 itemsIndexed(feed.mostRead.distinctBy { it.id }, key = { _, a -> a.id }) { index, item ->
@@ -98,7 +103,7 @@ fun LazyListScope.worldFeedList(
                         saved = item.id in saved,
                         onOpen = { onOpen(item.url, item.id) },
                         onToggleSaved = { onToggleSaved(item.toStory(ui.nowSec)) },
-                        modifier = pad.padding(bottom = 10.dp),
+                        modifier = pad.padding(bottom = 8.dp),
                     )
                 }
             }
@@ -138,32 +143,37 @@ private fun WorldNewsCard(
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp),
         color = colors.surfaceContainer,
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(Modifier.weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        stringResource(R.string.world_news_badge),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        item.headline,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.onSurface,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                WorldSaveButton(saved = saved, onToggleSaved = onToggleSaved)
+                Text(
+                    stringResource(R.string.world_news_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                Text(
+                    item.headline,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+            WorldSaveButton(saved = saved, onToggleSaved = onToggleSaved)
         }
     }
 }
@@ -183,27 +193,29 @@ private fun WorldMostReadCard(
     val axis = remember(item.viewHistory.size) { worldSparkAxisLabels(item.viewHistory.size) }
     Surface(
         modifier = modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp),
         color = colors.surfaceContainer,
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
                     "#$rank",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 2.dp),
                 )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         item.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
                         maxLines = 2,
@@ -214,7 +226,7 @@ private fun WorldMostReadCard(
                             item.description,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -229,7 +241,8 @@ private fun WorldMostReadCard(
                             ),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
                         )
                         if (item.rising) {
                             Row(
@@ -247,6 +260,7 @@ private fun WorldMostReadCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.tertiary,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -275,12 +289,15 @@ private fun WorldMostReadCard(
 @Composable
 private fun WorldSaveButton(saved: Boolean, onToggleSaved: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    IconButton(onClick = onToggleSaved, modifier = Modifier.size(32.dp)) {
+    IconButton(
+        onClick = onToggleSaved,
+        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+    ) {
         Icon(
             if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
             contentDescription = if (saved) "Remove from saved" else "Save for later",
             tint = if (saved) colors.primary else colors.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -299,20 +316,30 @@ private fun worldSparkAxisLabels(days: Int): Triple<String, String, String> {
 
 @Composable
 private fun EmptyWorld(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
     Column(
-        modifier.fillMaxWidth().padding(vertical = 32.dp),
+        modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        DotLandscape(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(RoundedCornerShape(16.dp)),
+        )
         Text(
             stringResource(R.string.world_empty_title),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
         )
         Text(
             stringResource(R.string.world_empty_body),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -326,12 +353,15 @@ private fun WorldTroubleBanner(text: String, onRetry: () -> Unit, modifier: Modi
         color = colors.errorContainer,
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer)
-            TextButton(onClick = onRetry) {
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
                 Text("Retry", color = colors.onErrorContainer, fontWeight = FontWeight.Bold)
             }
         }
@@ -346,17 +376,28 @@ private fun WorldErrorCard(message: String, onRetry: () -> Unit, modifier: Modif
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-        Button(onClick = onRetry) { Text("Try again") }
+        Button(
+            onClick = onRetry,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        ) { Text("Try again") }
     }
 }
 
 @Composable
-private fun WorldSkeletonCard(modifier: Modifier = Modifier) {
+private fun WorldSkeletonCard(seed: Int, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.fillMaxWidth().height(88.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {}
+    ) {
+        DotSkeleton(
+            seed = seed,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .padding(8.dp),
+        )
+    }
 }
 
 private fun agoPhrasePublic(t: Long, now: Long): String {
