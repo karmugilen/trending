@@ -2,9 +2,9 @@
 <resources>
     <style name="Theme.Trending" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
-        <item name="android:statusBarColor">#121212</item>
-        <item name="android:navigationBarColor">#121212</item>
-        <item name="android:windowBackground">#121212</item>
-        <item name="android:colorBackground">#121212</item>
+        <item name="android:statusBarColor">#101114</item>
+        <item name="android:navigationBarColor">#101114</item>
+        <item name="android:windowBackground">#101114</item>
+        <item name="android:colorBackground">#101114</item>
     </style>
 </resources>

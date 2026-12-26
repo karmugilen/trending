@@ -4,8 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings as AndroidSettings
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -16,22 +16,187 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.ThemeMode
+import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.MotionSpecs
+import app.karmugil.trending.ui.motion.isLowChromaRgb
 import kotlin.math.abs
+
+/** Consistent 4dp-grid spacing scale shared across all screens, cards, and sheets. */
+object TrendingSpacing {
+    val xxs: Dp = 2.dp
+    val xs: Dp = 4.dp
+    val sm: Dp = 8.dp
+    val md: Dp = 12.dp
+    val lg: Dp = 16.dp
+    val xl: Dp = 20.dp
+    val xxl: Dp = 24.dp
+
+    val screenHorizontal: Dp = 16.dp
+    val feedHorizontal: Dp = 14.dp
+    val cardPadding: Dp = 12.dp
+    val cardPaddingCompact: Dp = 10.dp
+    val sectionGap: Dp = 16.dp
+    val itemGap: Dp = 8.dp
+    val chipGap: Dp = 8.dp
+}
+
+/** Consistent corner radii and shapes across cards, chips, banners, and sheets. */
+object TrendingCorners {
+    val xs: Dp = 6.dp
+    val sm: Dp = 10.dp
+    val md: Dp = 14.dp
+    val lg: Dp = 18.dp
+    val sheetTop: Dp = 20.dp
+    val pillRadius: Dp = 999.dp
+
+    val small = RoundedCornerShape(xs)
+    val chip = RoundedCornerShape(sm)
+    val banner = RoundedCornerShape(12.dp)
+    val card = RoundedCornerShape(md)
+    val section = RoundedCornerShape(lg)
+    val sheet = RoundedCornerShape(topStart = sheetTop, topEnd = sheetTop)
+    val pill = RoundedCornerShape(pillRadius)
+}
+
+/**
+ * Fixed chromatic accent palette matching the growth-chart speed ramp so active tabs,
+ * badges, progress indicators, and highlights remain vibrant and high-contrast even
+ * when the device wallpaper palette is monochrome/grey.
+ */
+@Immutable
+data class TrendingAccents(
+    /** Hacker News feed accent (warm orange-amber). */
+    val hn: Color,
+    val hnContainer: Color,
+    val onHnContainer: Color,
+    /** GitHub feed accent (crisp cyan-teal). */
+    val github: Color,
+    val githubContainer: Color,
+    val onGithubContainer: Color,
+    /** Optional World feed accent (calm indigo). */
+    val world: Color,
+    val worldContainer: Color,
+    val onWorldContainer: Color,
+    /** General active chrome (bottom nav, switches, loading, default highlights). */
+    val active: Color,
+    val activeContainer: Color,
+    val onActiveContainer: Color,
+    /** Burst / spike / alert badges (matches chart BURST). */
+    val badge: Color,
+    val badgeContainer: Color,
+    val onBadgeContainer: Color,
+    /** Read-progress & completion indicators. */
+    val progress: Color,
+    /** Positive climb / momentum indicator. */
+    val positive: Color,
+    /** Warm highlight for callouts and selections. */
+    val highlight: Color,
+    /** Chart speed ramp stops (slow -> medium -> fast -> burst). */
+    val speedSlow: Color,
+    val speedMedium: Color,
+    val speedFast: Color,
+    val speedBurst: Color,
+    val isDark: Boolean,
+) {
+    fun forFeed(feedId: FeedId): Color = when (feedId) {
+        FeedId.HN -> hn
+        FeedId.GITHUB -> github
+        FeedId.WORLD -> world
+    }
+
+    fun containerForFeed(feedId: FeedId): Color = when (feedId) {
+        FeedId.HN -> hnContainer
+        FeedId.GITHUB -> githubContainer
+        FeedId.WORLD -> worldContainer
+    }
+
+    fun onContainerForFeed(feedId: FeedId): Color = when (feedId) {
+        FeedId.HN -> onHnContainer
+        FeedId.GITHUB -> onGithubContainer
+        FeedId.WORLD -> onWorldContainer
+    }
+}
+
+/** High-contrast accents for Dark and True-Black themes. */
+val DarkTrendingAccents = TrendingAccents(
+    hn = Color(0xFFFF9238),
+    hnContainer = Color(0xFF331B06),
+    onHnContainer = Color(0xFFFFDCBC),
+    github = Color(0xFF36D1E4),
+    githubContainer = Color(0xFF092A30),
+    onGithubContainer = Color(0xFFBCF3FA),
+    world = Color(0xFF9EA8FF),
+    worldContainer = Color(0xFF1C2144),
+    onWorldContainer = Color(0xFFDFE3FF),
+    active = Color(0xFFFF9B2E),
+    activeContainer = Color(0xFF341F06),
+    onActiveContainer = Color(0xFFFFE1BE),
+    badge = Color(0xFFFF5A8F),
+    badgeContainer = Color(0xFF3A0E1E),
+    onBadgeContainer = Color(0xFFFFD6E3),
+    progress = Color(0xFF36D1E4),
+    positive = Color(0xFF7FD184),
+    highlight = Color(0xFFFFB54C),
+    speedSlow = Color(0xFF26C6DA),
+    speedMedium = Color(0xFFC0CA33),
+    speedFast = Color(0xFFFF9800),
+    speedBurst = Color(0xFFFF4081),
+    isDark = true,
+)
+
+/** High-contrast saturated accents for Light theme surfaces. */
+val LightTrendingAccents = TrendingAccents(
+    hn = Color(0xFFC64D00),
+    hnContainer = Color(0xFFFFE5D0),
+    onHnContainer = Color(0xFF421600),
+    github = Color(0xFF00756B),
+    githubContainer = Color(0xFFCFF0EC),
+    onGithubContainer = Color(0xFF002B27),
+    world = Color(0xFF3949AB),
+    worldContainer = Color(0xFFE0E4FA),
+    onWorldContainer = Color(0xFF121A4D),
+    active = Color(0xFFC75E00),
+    activeContainer = Color(0xFFFFE6CC),
+    onActiveContainer = Color(0xFF3D1900),
+    badge = Color(0xFFC2185B),
+    badgeContainer = Color(0xFFFCE0EB),
+    onBadgeContainer = Color(0xFF47001E),
+    progress = Color(0xFF00756B),
+    positive = Color(0xFF2E7D32),
+    highlight = Color(0xFFD45A00),
+    speedSlow = Color(0xFF00796B),
+    speedMedium = Color(0xFF558B2F),
+    speedFast = Color(0xFFE65100),
+    speedBurst = Color(0xFFD81B60),
+    isDark = false,
+)
+
+/** Active [TrendingAccents] for the current theme polarity (Light, Dark, or Black). */
+val LocalTrendingAccents = staticCompositionLocalOf { DarkTrendingAccents }
+
+/** Returns the fixed accent palette for [dark]. */
+fun trendingAccentsFor(dark: Boolean): TrendingAccents =
+    if (dark) DarkTrendingAccents else LightTrendingAccents
 
 data class PaletteOption(val name: String, val seed: Color)
 
@@ -49,39 +214,45 @@ val Palettes: List<PaletteOption> = listOf(
 val TrendingTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 40.sp,
-        lineHeight = 48.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 36.sp,
+        lineHeight = 42.sp,
+        letterSpacing = (-0.5).sp,
     ),
     displayMedium = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.3).sp,
     ),
     displaySmall = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.25).sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
+        letterSpacing = (-0.2).sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
         lineHeight = 26.sp,
+        letterSpacing = (-0.2).sp,
     ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
+        letterSpacing = (-0.1).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.Default,
@@ -91,90 +262,119 @@ val TrendingTypography = Typography(
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
-        lineHeight = 20.sp,
+        lineHeight = 21.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
         lineHeight = 18.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 21.sp,
+        lineHeight = 22.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
+        letterSpacing = 0.1.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         lineHeight = 15.sp,
+        letterSpacing = 0.15.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
+        fontSize = 10.5.sp,
         lineHeight = 14.sp,
+        letterSpacing = 0.2.sp,
     ),
 )
+
+/** Apply true-black OLED surfaces while preserving accents and contrast. */
+private fun ColorScheme.withTrueBlackSurfaces(): ColorScheme = copy(
+    background = Color.Black,
+    onBackground = Color(0xFFF2F2F5),
+    surface = Color.Black,
+    onSurface = Color(0xFFECECF0),
+    surfaceVariant = Color(0xFF17171A),
+    onSurfaceVariant = Color(0xFFA2A2AA),
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0B),
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF1A1A1D),
+    surfaceContainerHighest = Color(0xFF232327),
+    outline = Color(0xFF6E6E77),
+    outlineVariant = Color(0xFF2A2A30),
+)
+
+/**
+ * When Material You produces a grey/achromatic palette (such as on black-and-white
+ * wallpapers), keep its calm neutral surfaces but restore crisp chromatic accents
+ * matching the fixed chart palette so the app never looks colourless.
+ */
+private fun ColorScheme.withChromaticFallbackIfGrey(accents: TrendingAccents): ColorScheme {
+    if (!isLowChromaRgb(primary.red, primary.green, primary.blue)) return this
+    return copy(
+        primary = accents.active,
+        onPrimary = if (accents.isDark) Color(0xFF241200) else Color.White,
+        primaryContainer = accents.activeContainer,
+        onPrimaryContainer = accents.onActiveContainer,
+        secondary = accents.github,
+        onSecondary = if (accents.isDark) Color(0xFF002024) else Color.White,
+        secondaryContainer = accents.githubContainer,
+        onSecondaryContainer = accents.onGithubContainer,
+        tertiary = accents.badge,
+        onTertiary = if (accents.isDark) Color(0xFF3A0015) else Color.White,
+        tertiaryContainer = accents.badgeContainer,
+        onTertiaryContainer = accents.onBadgeContainer,
+    )
+}
 
 fun colorSchemeFor(seed: Color, dark: Boolean, black: Boolean): ColorScheme {
     val (h, s, _) = colorToHsl(seed)
     val isAmber = seed == Palettes[0].seed || (h in 25f..48f)
 
     return if (dark) {
-        val tertiaryColor = if (isAmber) Color(0xFFD35F5F) else hslToColor((h + 60f) % 360f, 0.60f, 0.60f)
-        val tertiaryContainerColor = if (isAmber) Color(0xFF5C1418) else hslToColor((h + 60f) % 360f, 0.65f, 0.22f)
-        val onTertiaryColor = if (isAmber) Color(0xFF3F0008) else hslToColor((h + 60f) % 360f, 0.80f, 0.12f)
-        val onTertiaryContainerColor = if (isAmber) Color(0xFFFFDAD6) else hslToColor((h + 60f) % 360f, 0.70f, 0.85f)
+        val tertiaryColor = if (isAmber) Color(0xFFFF5A8F) else hslToColor((h + 60f) % 360f, 0.65f, 0.64f)
+        val tertiaryContainerColor = if (isAmber) Color(0xFF3A0E1E) else hslToColor((h + 60f) % 360f, 0.65f, 0.20f)
+        val onTertiaryColor = if (isAmber) Color(0xFF3A0015) else hslToColor((h + 60f) % 360f, 0.80f, 0.12f)
+        val onTertiaryContainerColor = if (isAmber) Color(0xFFFFD6E3) else hslToColor((h + 60f) % 360f, 0.70f, 0.86f)
 
-        val primaryColor = if (isAmber) seed else hslToColor(h, (s * 0.9f).coerceAtLeast(0.6f), 0.65f)
-        val primaryContainerColor = if (isAmber) Color(0xFF422300) else hslToColor(h, 0.7f, 0.22f)
-        val onPrimaryColor = if (isAmber) Color(0xFF1E1000) else hslToColor(h, 0.8f, 0.12f)
-        val onPrimaryContainerColor = if (isAmber) Color(0xFFFFDCB8) else hslToColor(h, 0.8f, 0.85f)
+        val primaryColor = if (isAmber) Color(0xFFFF9B2E) else hslToColor(h, (s * 0.9f).coerceAtLeast(0.62f), 0.66f)
+        val primaryContainerColor = if (isAmber) Color(0xFF341F06) else hslToColor(h, 0.7f, 0.20f)
+        val onPrimaryColor = if (isAmber) Color(0xFF241200) else hslToColor(h, 0.8f, 0.12f)
+        val onPrimaryContainerColor = if (isAmber) Color(0xFFFFE1BE) else hslToColor(h, 0.8f, 0.86f)
 
         val secHue = (h + 15f) % 360f
-        val secondaryColor = if (isAmber) Color(0xFFFFB870) else hslToColor(secHue, (s * 0.5f).coerceAtLeast(0.4f), 0.65f)
-        val secondaryContainerColor = if (isAmber) Color(0xFF3B2810) else hslToColor(secHue, 0.5f, 0.22f)
-        val onSecondaryColor = if (isAmber) Color(0xFF281800) else hslToColor(secHue, 0.7f, 0.12f)
-        val onSecondaryContainerColor = if (isAmber) Color(0xFFFFDCB8) else hslToColor(secHue, 0.7f, 0.85f)
+        val secondaryColor = if (isAmber) Color(0xFF36D1E4) else hslToColor(secHue, (s * 0.55f).coerceAtLeast(0.45f), 0.66f)
+        val secondaryContainerColor = if (isAmber) Color(0xFF092A30) else hslToColor(secHue, 0.5f, 0.20f)
+        val onSecondaryColor = if (isAmber) Color(0xFF002024) else hslToColor(secHue, 0.7f, 0.12f)
+        val onSecondaryContainerColor = if (isAmber) Color(0xFFBCF3FA) else hslToColor(secHue, 0.7f, 0.86f)
 
-        val bgColor = if (black) Color(0xFF000000) else Color(0xFF121214)
-        val surfaceColor = if (black) Color(0xFF000000) else Color(0xFF1A1A1E)
-        val surfaceVariantColor = if (black) Color(0xFF1F1F1F) else Color(0xFF27272C)
-        val onSurfaceColor = Color(0xFFE6E1E5)
-        val onSurfaceVariantColor = Color(0xFFA5A5A9)
-        val outlineColor = Color(0xFF79747E)
-        val outlineVariantColor = Color(0xFF3B3B40)
-
-        val lowest = if (black) Color(0xFF000000) else Color(0xFF0E0E10)
-        val low = if (black) Color(0xFF0D0D0D) else Color(0xFF161619)
-        val cont = if (black) Color(0xFF141414) else Color(0xFF1F1F24)
-        val high = if (black) Color(0xFF1C1C1C) else Color(0xFF28282E)
-        val highest = if (black) Color(0xFF242424) else Color(0xFF33333A)
-
-        darkColorScheme(
+        val base = darkColorScheme(
             primary = primaryColor,
             onPrimary = onPrimaryColor,
             primaryContainer = primaryContainerColor,
@@ -187,55 +387,56 @@ fun colorSchemeFor(seed: Color, dark: Boolean, black: Boolean): ColorScheme {
             onTertiary = onTertiaryColor,
             tertiaryContainer = tertiaryContainerColor,
             onTertiaryContainer = onTertiaryContainerColor,
-            background = bgColor,
-            onBackground = Color(0xFFE0E0E0),
-            surface = surfaceColor,
-            onSurface = onSurfaceColor,
-            surfaceVariant = surfaceVariantColor,
-            onSurfaceVariant = onSurfaceVariantColor,
-            surfaceContainerLowest = lowest,
-            surfaceContainerLow = low,
-            surfaceContainer = cont,
-            surfaceContainerHigh = high,
-            surfaceContainerHighest = highest,
-            outline = outlineColor,
-            outlineVariant = outlineVariantColor,
+            background = Color(0xFF101114),
+            onBackground = Color(0xFFECECF0),
+            surface = Color(0xFF101114),
+            onSurface = Color(0xFFECECF0),
+            surfaceVariant = Color(0xFF23262C),
+            onSurfaceVariant = Color(0xFFA4A6AE),
+            surfaceContainerLowest = Color(0xFF0B0C0E),
+            surfaceContainerLow = Color(0xFF15171B),
+            surfaceContainer = Color(0xFF1B1D22),
+            surfaceContainerHigh = Color(0xFF23262C),
+            surfaceContainerHighest = Color(0xFF2C3038),
+            outline = Color(0xFF747680),
+            outlineVariant = Color(0xFF32353E),
             error = Color(0xFFFFB4AB),
             onError = Color(0xFF690005),
             errorContainer = Color(0xFF93000A),
             onErrorContainer = Color(0xFFFFDAD6),
         )
+        if (black) base.withTrueBlackSurfaces() else base
     } else {
-        val tertiaryHue = if (isAmber) 0f else (h + 60f) % 360f
-        val tertiaryColor = if (isAmber) Color(0xFFB3261E) else hslToColor(tertiaryHue, 0.60f, 0.40f)
-        val tertiaryContainerColor = if (isAmber) Color(0xFFFFDAD6) else hslToColor(tertiaryHue, 0.50f, 0.90f)
+        val tertiaryHue = if (isAmber) 338f else (h + 60f) % 360f
+        val tertiaryColor = if (isAmber) Color(0xFFC2185B) else hslToColor(tertiaryHue, 0.62f, 0.40f)
+        val tertiaryContainerColor = if (isAmber) Color(0xFFFCE0EB) else hslToColor(tertiaryHue, 0.50f, 0.91f)
         val onTertiaryColor = Color.White
-        val onTertiaryContainerColor = if (isAmber) Color(0xFF410002) else hslToColor(tertiaryHue, 0.70f, 0.15f)
+        val onTertiaryContainerColor = if (isAmber) Color(0xFF47001E) else hslToColor(tertiaryHue, 0.72f, 0.15f)
 
-        val primaryColor = if (isAmber) hslToColor(h, 0.95f, 0.38f) else hslToColor(h, (s * 0.9f).coerceAtLeast(0.6f), 0.38f)
-        val primaryContainerColor = if (isAmber) Color(0xFFFFE0B2) else hslToColor(h, 0.6f, 0.90f)
+        val primaryColor = if (isAmber) Color(0xFFC75E00) else hslToColor(h, (s * 0.9f).coerceAtLeast(0.62f), 0.37f)
+        val primaryContainerColor = if (isAmber) Color(0xFFFFE6CC) else hslToColor(h, 0.6f, 0.91f)
         val onPrimaryColor = Color.White
-        val onPrimaryContainerColor = if (isAmber) Color(0xFF2E1500) else hslToColor(h, 0.8f, 0.15f)
+        val onPrimaryContainerColor = if (isAmber) Color(0xFF3D1900) else hslToColor(h, 0.8f, 0.15f)
 
         val secHue = (h + 15f) % 360f
-        val secondaryColor = if (isAmber) Color(0xFF795548) else hslToColor(secHue, 0.4f, 0.40f)
-        val secondaryContainerColor = if (isAmber) Color(0xFFD7CCC8) else hslToColor(secHue, 0.4f, 0.90f)
+        val secondaryColor = if (isAmber) Color(0xFF00756B) else hslToColor(secHue, 0.45f, 0.38f)
+        val secondaryContainerColor = if (isAmber) Color(0xFFCFF0EC) else hslToColor(secHue, 0.42f, 0.91f)
         val onSecondaryColor = Color.White
-        val onSecondaryContainerColor = if (isAmber) Color(0xFF271B16) else hslToColor(secHue, 0.6f, 0.15f)
+        val onSecondaryContainerColor = if (isAmber) Color(0xFF002B27) else hslToColor(secHue, 0.65f, 0.15f)
 
-        val bgColor = if (isAmber) Color(0xFFFAF8F5) else hslToColor(h, 0.08f, 0.98f)
-        val surfaceColor = if (isAmber) Color(0xFFFAF8F5) else hslToColor(h, 0.08f, 0.98f)
-        val surfaceVariantColor = if (isAmber) Color(0xFFEBE6DD) else hslToColor(h, 0.10f, 0.90f)
-        val onSurfaceColor = Color(0xFF1D1B16)
-        val onSurfaceVariantColor = Color(0xFF4E4639)
-        val outlineColor = Color(0xFF7F7667)
-        val outlineVariantColor = Color(0xFFD1C5B4)
+        val bgColor = if (isAmber) Color(0xFFFAF9F7) else hslToColor(h, 0.06f, 0.985f)
+        val surfaceColor = bgColor
+        val surfaceVariantColor = if (isAmber) Color(0xFFECE9E3) else hslToColor(h, 0.08f, 0.91f)
+        val onSurfaceColor = Color(0xFF1A1917)
+        val onSurfaceVariantColor = Color(0xFF524E47)
+        val outlineColor = Color(0xFF7D7870)
+        val outlineVariantColor = Color(0xFFD8D3CA)
 
         val lowest = Color(0xFFFFFFFF)
-        val low = if (isAmber) Color(0xFFF4F0E8) else hslToColor(h, 0.08f, 0.96f)
-        val cont = if (isAmber) Color(0xFFEEEAE1) else hslToColor(h, 0.08f, 0.93f)
-        val high = if (isAmber) Color(0xFFE8E4DA) else hslToColor(h, 0.08f, 0.90f)
-        val highest = if (isAmber) Color(0xFFE2DDD3) else hslToColor(h, 0.08f, 0.87f)
+        val low = if (isAmber) Color(0xFFF4F2EE) else hslToColor(h, 0.06f, 0.96f)
+        val cont = if (isAmber) Color(0xFFEFEDE8) else hslToColor(h, 0.06f, 0.935f)
+        val high = if (isAmber) Color(0xFFE8E5DF) else hslToColor(h, 0.06f, 0.905f)
+        val highest = if (isAmber) Color(0xFFE1DDD6) else hslToColor(h, 0.06f, 0.875f)
 
         lightColorScheme(
             primary = primaryColor,
@@ -251,7 +452,7 @@ fun colorSchemeFor(seed: Color, dark: Boolean, black: Boolean): ColorScheme {
             tertiaryContainer = tertiaryContainerColor,
             onTertiaryContainer = onTertiaryContainerColor,
             background = bgColor,
-            onBackground = Color(0xFF1D1B16),
+            onBackground = onSurfaceColor,
             surface = surfaceColor,
             onSurface = onSurfaceColor,
             surfaceVariant = surfaceVariantColor,
@@ -287,28 +488,17 @@ fun TrendingTheme(
     val dark = isDarkTheme(settings)
     val black = settings.themeMode == ThemeMode.BLACK
     val context = LocalContext.current
+    val accents = remember(dark) { trendingAccentsFor(dark) }
 
     val rawScheme = if (settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val dynamicScheme = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        if (black) {
-            dynamicScheme.copy(
-                background = Color.Black,
-                surface = Color.Black,
-                surfaceContainerLowest = Color.Black,
-                surfaceContainerLow = Color(0xFF0D0D0D),
-                surfaceContainer = Color(0xFF141414),
-                surfaceContainerHigh = Color(0xFF1C1C1C),
-                surfaceContainerHighest = Color(0xFF242424),
-            )
-        } else {
-            dynamicScheme
-        }
+        val surfaceAdjusted = if (black) dynamicScheme.withTrueBlackSurfaces() else dynamicScheme
+        surfaceAdjusted.withChromaticFallbackIfGrey(accents)
     } else {
         val palette = Palettes[settings.palette.coerceIn(Palettes.indices)]
         colorSchemeFor(seed = palette.seed, dark = dark, black = black)
     }
 
-    val animatedScheme = animateColorScheme(rawScheme)
     val lifecycleOwner = LocalLifecycleOwner.current
     var systemReduceMotion by remember(context) { mutableStateOf(isSystemReduceMotion(context)) }
     DisposableEffect(lifecycleOwner, context) {
@@ -321,8 +511,12 @@ fun TrendingTheme(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val reduceMotion = settings.reduceMotion || systemReduceMotion
+    val animatedScheme = animateColorScheme(rawScheme, reduceMotion = reduceMotion)
 
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
+    CompositionLocalProvider(
+        LocalReduceMotion provides reduceMotion,
+        LocalTrendingAccents provides accents,
+    ) {
         MaterialTheme(
             colorScheme = animatedScheme,
             typography = TrendingTypography,
@@ -340,8 +534,9 @@ private fun isSystemReduceMotion(context: Context): Boolean = runCatching {
 }.getOrDefault(false)
 
 @Composable
-private fun animateColorScheme(scheme: ColorScheme): ColorScheme {
-    val animSpec = tween<Color>(durationMillis = 250)
+private fun animateColorScheme(scheme: ColorScheme, reduceMotion: Boolean): ColorScheme {
+    if (reduceMotion) return scheme
+    val animSpec = MotionSpecs.smoothTweenOrSnap<Color>(MotionDuration.ThemeSwap, reduceMotion = false)
     val primary by animateColorAsState(scheme.primary, animSpec, label = "primary")
     val onPrimary by animateColorAsState(scheme.onPrimary, animSpec, label = "onPrimary")
     val primaryContainer by animateColorAsState(scheme.primaryContainer, animSpec, label = "primaryContainer")
