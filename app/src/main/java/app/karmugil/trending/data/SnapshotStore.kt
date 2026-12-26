@@ -123,28 +123,38 @@ class SnapshotStore private constructor(context: Context) :
         }
     }
 
-    /** JSON map `{ id: [{t,score,extra}, ...] }` for [TrendingCore.importHistory]. */
+    /**
+     * JSON map `{ id: [{t,score,extra}, ...] }` for [TrendingCore.importHistory].
+     * Returns "{}" only when the table is empty. Database errors propagate —
+     * callers must not treat a failure as an empty history.
+     */
     fun exportHistoryJson(): String {
         val db = readableDatabase
         val byId = LinkedHashMap<String, JSONArray>()
-        db.rawQuery(
-            "SELECT id, t, score, extra FROM $TABLE ORDER BY id ASC, t ASC",
-            null,
-        ).use { c ->
-            val iId = c.getColumnIndexOrThrow("id")
-            val iT = c.getColumnIndexOrThrow("t")
-            val iScore = c.getColumnIndexOrThrow("score")
-            val iExtra = c.getColumnIndexOrThrow("extra")
-            while (c.moveToNext()) {
-                val id = c.getString(iId)
-                val arr = byId.getOrPut(id) { JSONArray() }
-                arr.put(
-                    JSONObject()
-                        .put("t", c.getLong(iT))
-                        .put("score", c.getDouble(iScore))
-                        .put("extra", c.getDouble(iExtra)),
-                )
+        try {
+            db.rawQuery(
+                "SELECT id, t, score, extra FROM $TABLE ORDER BY id ASC, t ASC",
+                null,
+            ).use { c ->
+                val iId = c.getColumnIndexOrThrow("id")
+                val iT = c.getColumnIndexOrThrow("t")
+                val iScore = c.getColumnIndexOrThrow("score")
+                val iExtra = c.getColumnIndexOrThrow("extra")
+                while (c.moveToNext()) {
+                    val id = c.getString(iId)
+                    val arr = byId.getOrPut(id) { JSONArray() }
+                    arr.put(
+                        JSONObject()
+                            .put("t", c.getLong(iT))
+                            .put("score", c.getDouble(iScore))
+                            .put("extra", c.getDouble(iExtra)),
+                    )
+                }
             }
+        } catch (e: Exception) {
+            // Never convert a DB failure into "{}" — that would look like a
+            // successful empty restore and let saveHistory wipe real rows.
+            throw e
         }
         if (byId.isEmpty()) return "{}"
         val root = JSONObject()

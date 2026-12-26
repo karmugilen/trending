@@ -161,7 +161,7 @@ class FeedSession(
                     FeedRefresh.HN -> cache.restore(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
                 }
             }
-            renderNow(loading = needsNetwork(FRESH_SEC))
+            renderNow(loading = needsNetwork(FRESH_SEC), trouble = null, older = false)
             firstFrameDone = true
             // Let Compose draw cached stories before history, alerts, network, or other tabs.
             yield()
@@ -497,41 +497,58 @@ class FeedSession(
 
     /**
      * Schedule a ranked/merged snapshot on [Dispatchers.Default].
-     * Applies only derived fields onto the latest state; discards and re-runs
-     * when ranking inputs changed while the work was in flight.
+     * Keeps the latest loading / trouble / olderLoading at apply time so a
+     * user tap cannot revive a spinner that [renderNow] already cleared.
      */
-    fun render(
-        loading: Boolean = ui.value.loading,
-        trouble: String? = ui.value.trouble,
-        older: Boolean = ui.value.olderLoading,
-    ) {
+    fun render() {
         val seq = renderSeq.incrementAndGet()
-        val loadingSnap = loading
-        val troubleSnap = trouble
-        val olderSnap = older
         renderJob?.cancel()
         renderJob = scope.launch(Dispatchers.Default) {
             if (seq != renderSeq.get()) return@launch
-            renderLocked(loadingSnap, troubleSnap, olderSnap, seq)
+            renderLocked(
+                loading = null,
+                trouble = TroublePatch.Keep,
+                older = null,
+                seq = seq,
+            )
         }
     }
 
-    /** Await one ranked snapshot (used by bootstrap and download paths). */
-    private suspend fun renderNow(
-        loading: Boolean = ui.value.loading,
-        trouble: String? = ui.value.trouble,
-        older: Boolean = ui.value.olderLoading,
-    ) {
+    /** Rank only; leave status flags alone (prefetch / quiet refresh). */
+    private suspend fun renderNow() {
         val seq = renderSeq.incrementAndGet()
         withContext(Dispatchers.Default) {
-            renderLocked(loading, trouble, older, seq)
+            renderLocked(
+                loading = null,
+                trouble = TroublePatch.Keep,
+                older = null,
+                seq = seq,
+            )
+        }
+    }
+
+    /**
+     * Write [loading] / [trouble] / [older] immediately, then rank.
+     * Explicit status wins over a concurrent bare [render].
+     */
+    private suspend fun renderNow(loading: Boolean, trouble: String?, older: Boolean) {
+        val seq = renderSeq.incrementAndGet()
+        val patch = TroublePatch.Set(trouble)
+        ui.update { applyStatusFlags(it, loading, patch, older) }
+        withContext(Dispatchers.Default) {
+            renderLocked(
+                loading = loading,
+                trouble = patch,
+                older = older,
+                seq = seq,
+            )
         }
     }
 
     private suspend fun renderLocked(
-        loading: Boolean,
-        trouble: String?,
-        older: Boolean,
+        loading: Boolean?,
+        trouble: TroublePatch,
+        older: Boolean?,
         seq: Int,
     ) {
         renderMutex.withLock {
@@ -561,9 +578,9 @@ class FeedSession(
     private fun buildDerived(
         cur: TrendingUi,
         s: Settings,
-        loading: Boolean,
-        trouble: String?,
-        older: Boolean,
+        loading: Boolean?,
+        trouble: TroublePatch,
+        older: Boolean?,
     ): RankDerived {
         val now = nowSec()
         val muted = s.muted

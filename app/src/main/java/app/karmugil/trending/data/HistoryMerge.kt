@@ -56,6 +56,14 @@ object HistoryMerge {
     /** Saves are only safe after a successful restore in this process. */
     fun canSave(restored: Boolean): Boolean = restored
 
+    /**
+     * Whether [FeedCache.restoreHistory] may set the restored flag.
+     * Live export failure or a failed non-empty import must leave it false;
+     * an empty merge (first run / empty table) is success.
+     */
+    fun restoreSucceeded(liveExportFailed: Boolean, importFailed: Boolean): Boolean =
+        !liveExportFailed && !importFailed
+
     fun parse(json: String): Map<String, List<Point>> {
         if (json.isBlank() || json == "{}") return emptyMap()
         val root = try {

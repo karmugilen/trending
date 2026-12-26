@@ -42,4 +42,11 @@ class HistoryMergeTest {
         assertEquals("{}", HistoryMerge.mergeJson("{}", "{}"))
         assertEquals("{}", HistoryMerge.mergeJson("", ""))
     }
+
+    @Test
+    fun restoreSucceededRequiresLiveExportAndImport() {
+        assertTrue(HistoryMerge.restoreSucceeded(liveExportFailed = false, importFailed = false))
+        assertFalse(HistoryMerge.restoreSucceeded(liveExportFailed = true, importFailed = false))
+        assertFalse(HistoryMerge.restoreSucceeded(liveExportFailed = false, importFailed = true))
+    }
 }

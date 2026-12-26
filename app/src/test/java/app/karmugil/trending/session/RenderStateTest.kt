@@ -7,6 +7,7 @@ import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.Mode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,12 +27,13 @@ class RenderStateTest {
         filter: Filter = Filter.ALL,
         query: String = "",
         seen: List<String> = emptyList(),
+        loading: Boolean = false,
     ) = TrendingUi(
         feedId = feedId,
         mode = mode,
         hours = hours,
         seen = seen,
-        loading = false,
+        loading = loading,
         trouble = null,
         olderLoading = false,
         feed = null,
@@ -41,6 +43,26 @@ class RenderStateTest {
         limit = 30,
         filter = filter,
         sinceLastLookSec = 0L,
+    )
+
+    private fun derived(
+        loading: Boolean? = null,
+        trouble: TroublePatch = TroublePatch.Keep,
+        older: Boolean? = null,
+        clearGhPending: Boolean = false,
+    ) = RankDerived(
+        nowSec = 9_999L,
+        window = window.copy(origin = 9_000L),
+        loading = loading,
+        trouble = trouble,
+        olderLoading = older,
+        feed = null,
+        worldFeed = null,
+        ghRepoMeta = emptyMap(),
+        ghPartialNote = null,
+        clearGhPending = clearGhPending,
+        sinceLastLookCount = 0,
+        spikesWordTrends = emptyList(),
     )
 
     @Test
@@ -68,22 +90,14 @@ class RenderStateTest {
             query = "keep-me",
             seen = listOf("gh:1"),
         )
-        val derived = RankDerived(
-            nowSec = 9_999L,
-            window = window.copy(origin = 9_000L),
-            loading = false,
-            trouble = null,
-            olderLoading = false,
-            feed = null,
-            worldFeed = null,
-            ghRepoMeta = emptyMap(),
-            ghPartialNote = "partial",
-            clearGhPending = false,
-            sinceLastLookCount = 3,
-            spikesWordTrends = emptyList(),
-            normalizedHours = 24,
+        val next = applyRankDerived(
+            latest,
+            derived().copy(
+                ghPartialNote = "partial",
+                sinceLastLookCount = 3,
+                normalizedHours = 24,
+            ),
         )
-        val next = applyRankDerived(latest, derived)
         assertEquals(FeedId.GITHUB, next.feedId)
         assertEquals(listOf("gh:1"), next.seen)
         assertEquals("keep-me", next.query)
@@ -97,23 +111,43 @@ class RenderStateTest {
     @Test
     fun clearGhPendingOnlyWhenRequested() {
         val latest = ui().copy(ghPendingUpdate = true)
-        val cleared = applyRankDerived(
-            latest,
-            RankDerived(
-                nowSec = 1L,
-                window = window,
-                loading = false,
-                trouble = null,
-                olderLoading = false,
-                feed = null,
-                worldFeed = null,
-                ghRepoMeta = emptyMap(),
-                ghPartialNote = null,
-                clearGhPending = true,
-                sinceLastLookCount = 0,
-                spikesWordTrends = emptyList(),
-            ),
-        )
+        val cleared = applyRankDerived(latest, derived(clearGhPending = true))
         assertEquals(false, cleared.ghPendingUpdate)
+    }
+
+    /**
+     * Order that stuck the spinner on 0c32be3: renderNow(loading=false) then a
+     * bare render() that had snapshotted loading=true. Immediate status write +
+     * keep-null on render() leaves loading false.
+     */
+    @Test
+    fun renderNowFalseThenBareRenderKeepsSpinnerOff() {
+        var state = ui(loading = true)
+        // renderNow writes flags before ranking.
+        state = applyStatusFlags(
+            state,
+            loading = false,
+            trouble = TroublePatch.Set(null),
+            older = false,
+        )
+        assertFalse(state.loading)
+        // Bare render() ranks with keep-null flags and must not revive loading.
+        state = applyRankDerived(state, derived(loading = null, older = null, trouble = TroublePatch.Keep))
+        assertFalse(state.loading)
+        assertNull(state.trouble)
+        assertFalse(state.olderLoading)
+    }
+
+    @Test
+    fun explicitTroubleSetClearsOrSetsMessage() {
+        val withMsg = applyRankDerived(
+            ui().copy(trouble = "old"),
+            derived(trouble = TroublePatch.Set("new")),
+        )
+        assertEquals("new", withMsg.trouble)
+        val cleared = applyRankDerived(withMsg, derived(trouble = TroublePatch.Set(null)))
+        assertNull(cleared.trouble)
+        val kept = applyRankDerived(withMsg, derived(trouble = TroublePatch.Keep))
+        assertEquals("new", kept.trouble)
     }
 }

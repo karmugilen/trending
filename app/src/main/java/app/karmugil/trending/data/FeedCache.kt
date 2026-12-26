@@ -42,6 +42,8 @@ class FeedCache(context: Context) {
      *
      * Merges disk history with any samples already ingested into Rust in this
      * process, then imports once. Concurrent [saveHistory] waits on the same lock.
+     * Sets the restored flag only when live export and (if needed) import succeed;
+     * an empty table on first run counts as success.
      */
     fun restoreHistory() {
         if (historyRestored) return
@@ -49,15 +51,27 @@ class FeedCache(context: Context) {
             if (historyRestored) return
             migrateLegacyHistoryJson()
             try {
+                // Must throw on DB failure — never treat an error as an empty map.
                 val disk = snapshots.exportHistoryJson()
                 val live = try {
                     TrendingCore.exportHistory()
-                } catch (_: Exception) {
-                    "{}"
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not export live history during restore", e)
+                    // Failed restore: do not import disk alone (would replace newer samples).
+                    return
                 }
                 val merged = HistoryMerge.mergeJson(disk, live)
                 if (merged.isNotBlank() && merged != "{}") {
-                    TrendingCore.importHistory(merged)
+                    val ok = try {
+                        TrendingCore.importHistory(merged)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "importHistory threw during restore", e)
+                        false
+                    }
+                    if (!HistoryMerge.restoreSucceeded(liveExportFailed = false, importFailed = !ok)) {
+                        Log.w(TAG, "importHistory returned false; leaving history unrestored")
+                        return
+                    }
                 }
                 historyRestored = true
             } catch (e: Exception) {
@@ -98,17 +112,16 @@ class FeedCache(context: Context) {
         try {
             val text = historyFile.readText()
             if (text.isNotBlank() && text != "{}") {
-                // Seed Rust first so coalesce/merge with any in-memory samples works,
-                // then write the combined map to SQLite via saveHistory later — or now.
                 val live = try {
                     TrendingCore.exportHistory()
                 } catch (_: Exception) {
                     "{}"
                 }
                 val merged = HistoryMerge.mergeJson(text, live)
-                TrendingCore.importHistory(merged)
                 if (merged.isNotBlank() && merged != "{}") {
-                    snapshots.replaceFromHistoryJson(merged)
+                    if (TrendingCore.importHistory(merged)) {
+                        snapshots.replaceFromHistoryJson(merged)
+                    }
                 }
             }
             historyFile.delete()
