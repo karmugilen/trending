@@ -41,6 +41,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import app.karmugil.trending.ui.motion.DotRefreshIndicator
 import app.karmugil.trending.TrendingUi
 import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.ChartMethod
@@ -602,11 +605,21 @@ private fun NarrowFeedLayout(
     }
 
     val scrollSignal = rememberFeedScrollSignal(listState)
+    val ptrState = rememberPullToRefreshState()
+    val refreshing = isPulling && ui.loading
     CompositionLocalProvider(LocalFeedScrollSignal provides scrollSignal.signal) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
             PullToRefreshBox(
-                isRefreshing = isPulling && ui.loading,
+                isRefreshing = refreshing,
                 onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
+                state = ptrState,
+                indicator = {
+                    DotRefreshIndicator(
+                        state = ptrState,
+                        isRefreshing = refreshing,
+                        color = LocalTrendingAccents.current.forFeed(ui.feedId),
+                    )
+                },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(
@@ -715,12 +728,22 @@ private fun WideFeedLayout(
         }
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         val scrollSignal = rememberFeedScrollSignal(listState)
+        val ptrState = rememberPullToRefreshState()
+        val refreshing = isPulling && ui.loading
         CompositionLocalProvider(LocalFeedScrollSignal provides scrollSignal.signal) {
             Column(Modifier.weight(1f)) {
                 DotLoadingLine(active = ui.loading && !isPulling)
                 PullToRefreshBox(
-                    isRefreshing = isPulling && ui.loading,
+                    isRefreshing = refreshing,
                     onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
+                    state = ptrState,
+                    indicator = {
+                        DotRefreshIndicator(
+                            state = ptrState,
+                            isRefreshing = refreshing,
+                            color = LocalTrendingAccents.current.forFeed(ui.feedId),
+                        )
+                    },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     LazyColumn(
@@ -745,10 +768,12 @@ private fun WideFeedLayout(
 @Composable
 private fun rememberFeedScrollSignal(listState: LazyListState): FeedScrollSignalWithConnection {
     val signal = remember { FeedScrollSignal() }
-    val connection = remember(signal) {
+    val density = LocalDensity.current
+    val fastFlingPx = with(density) { FastFlingVelocityDpPerSec.dp.toPx() }
+    val connection = remember(signal, fastFlingPx) {
         object : NestedScrollConnection {
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (abs(available.y) >= FastFlingVelocityPx) {
+                if (abs(available.y) >= fastFlingPx) {
                     signal.isFastFling = true
                 }
                 return Velocity.Zero
@@ -823,9 +848,10 @@ private fun LazyListScope.spikesWordsList(list: FeedListState, pad: Modifier) {
         feed == null && !ui.loading -> item(key = "firstLoad") {
             FirstLoadScene(pad)
         }
-        feed == null -> items(6, key = { "wskel:$it" }) { i ->
-            DotSkeletonCard(seed = i, compact = true, modifier = pad.padding(bottom = 8.dp))
-        }
+        feed == null || ((feed.topics.isEmpty() && ui.spikesWordTrends.isEmpty()) && ui.loading) ->
+            items(6, key = { "wskel:$it" }) { i ->
+                DotSkeletonCard(seed = i, compact = true, modifier = pad.padding(bottom = 8.dp))
+            }
         feed.topics.isEmpty() && ui.spikesWordTrends.isEmpty() -> item(key = "wordsEmpty") {
             SpikesWordsEmpty(pad)
         }
@@ -904,7 +930,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
         feed == null && !ui.loading -> item(key = "firstLoad") {
             FirstLoadScene(pad)
         }
-        feed == null -> items(6, key = { "skel:$it" }) { i ->
+        feed == null || (feed.shown.isEmpty() && ui.loading) -> items(6, key = { "skel:$it" }) { i ->
             DotSkeletonCard(
                 seed = i,
                 compact = list.compactCards,

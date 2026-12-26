@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Features
+- Android: **Snappier dots UI** — shared accent palette and spacing tokens; draw-phase loading wave, refresh ring (`DotRefreshIndicator` on pull-to-refresh), tab-flow and nav-spread dots, read-progress pop, and one-shot empty/first-load ripples; Feed/Saved/Settings fade-through (~200ms); density-aware chart reveal that skips only hard flings; Saved/Settings/Onboarding/World on the shared motion helpers with normal card ripples; cold-start cache-first paint with deferred ranking and no empty flash while loading clears.
 - Android: **Two-tab feed (HN + GitHub, optional World)** — simplified top navigation to **HN** and **GitHub**, with **World** optional and off by default in Settings.
   - **HN** offers `Top`, `Rising`, `New`, and `Spikes` sorts; choosing `Spikes` reveals `Created within` (`≤6h / ≤12h / ≤24h`) and `Stories / Words` filters in the filter sheet.
   - **GitHub** merges Trending, Trendshift, and New repos into one deduplicated list (matched case-insensitively on `owner/name`), labelling each repo with its source(s), keeping every metric unit-honest, loading sources in parallel without jumping while scrolling, and letting you filter by Source, Period, Sort (`Best rank`, `Most stars`, `Newest`), and Language.

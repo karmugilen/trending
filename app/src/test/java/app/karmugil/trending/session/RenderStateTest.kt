@@ -117,18 +117,16 @@ class RenderStateTest {
 
     /**
      * Order that stuck the spinner on 0c32be3: renderNow(loading=false) then a
-     * bare render() that had snapshotted loading=true. Immediate status write +
-     * keep-null on render() leaves loading false.
+     * bare render() that had snapshotted loading=true. Loading false is applied
+     * with the ranked result; keep-null on bare render() leaves it off.
      */
     @Test
     fun renderNowFalseThenBareRenderKeepsSpinnerOff() {
         var state = ui(loading = true)
-        // renderNow writes flags before ranking.
-        state = applyStatusFlags(
+        // Deferred clear: ranked apply writes loading=false with the result.
+        state = applyRankDerived(
             state,
-            loading = false,
-            trouble = TroublePatch.Set(null),
-            older = false,
+            derived(loading = false, older = false, trouble = TroublePatch.Set(null)),
         )
         assertFalse(state.loading)
         // Bare render() ranks with keep-null flags and must not revive loading.
@@ -136,6 +134,22 @@ class RenderStateTest {
         assertFalse(state.loading)
         assertNull(state.trouble)
         assertFalse(state.olderLoading)
+    }
+
+    @Test
+    fun raisingLoadingWritesImmediatelyWhileClearWaitsForRank() {
+        var state = ui(loading = false)
+        state = applyStatusFlags(
+            state,
+            loading = true,
+            trouble = TroublePatch.Set(null),
+            older = null,
+        )
+        assertTrue(state.loading)
+        // Clearing is not written via applyStatusFlags alone in the no-flash path;
+        // ranked apply sets loading=false together with the feed.
+        state = applyRankDerived(state, derived(loading = false))
+        assertFalse(state.loading)
     }
 
     @Test

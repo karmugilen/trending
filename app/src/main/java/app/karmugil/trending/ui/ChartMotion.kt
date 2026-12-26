@@ -62,8 +62,12 @@ internal val ChartRevealEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 /** Ease for Change/Score and selection morphs (~200ms). */
 internal val ChartMorphEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 
-/** Velocity (px/s) above which an incoming card skips reveal and shows finished. */
-internal const val FastFlingVelocityPx = 2400f
+/**
+ * Fling speed (dp per second) above which an incoming card skips reveal.
+ * Density-scaled at the call site (~3500.dp/s) so ordinary flicks on dense
+ * phones still get the reveal, and only a hard fling skips it.
+ */
+internal const val FastFlingVelocityDpPerSec = 3500f
 
 /**
  * Progress 0→1 for a one-shot reveal. Skips when [reduceMotion], when the

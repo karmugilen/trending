@@ -49,19 +49,29 @@ Lapp/karmugil/trending/logic/GrowthKt;
 Lapp/karmugil/trending/logic/DotChartMathKt;
 Lapp/karmugil/trending/logic/MoversOverTimeKt;
 
-# --- Compose UI: shell, feed, cards, charts, dots ---
+# --- Compose UI: shell, feed, cards, charts, dots, motion ---
 HSPLapp/karmugil/trending/ui/TrendingThemeKt;->TrendingTheme(Lapp/karmugil/trending/data/Settings;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
 Lapp/karmugil/trending/ui/AppNavShellKt;
 Lapp/karmugil/trending/ui/TrendingScreenKt;
 Lapp/karmugil/trending/ui/TrendingActions;
 Lapp/karmugil/trending/ui/feed/StoryCardKt;
 Lapp/karmugil/trending/ui/feed/FeedStatesKt;
+Lapp/karmugil/trending/ui/feed/FeedHeaderKt;
 Lapp/karmugil/trending/ui/GrowthSparkChartKt;
 Lapp/karmugil/trending/ui/MoversChartKt;
+Lapp/karmugil/trending/ui/ChartMotionKt;
 Lapp/karmugil/trending/ui/DotProgressKt;
 Lapp/karmugil/trending/ui/DotSkeletonKt;
 Lapp/karmugil/trending/ui/DotLandscapeKt;
+Lapp/karmugil/trending/ui/DotLoadingLineKt;
 Lapp/karmugil/trending/ui/ThemeKt;
+Lapp/karmugil/trending/ui/motion/MotionMathKt;
+Lapp/karmugil/trending/ui/motion/MotionTokensKt;
+Lapp/karmugil/trending/ui/motion/TouchFeedbackKt;
+Lapp/karmugil/trending/ui/motion/TransitionsKt;
+Lapp/karmugil/trending/ui/motion/DotRefreshKt;
+Lapp/karmugil/trending/ui/motion/TabDotMotionKt;
+Lapp/karmugil/trending/session/RenderStateKt;
 
 # --- Background alerts / widget (post-startup) ---
 PLapp/karmugil/trending/notify/WatchWorker;->doWork(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

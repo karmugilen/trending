@@ -528,13 +528,24 @@ class FeedSession(
     }
 
     /**
-     * Write [loading] / [trouble] / [older] immediately, then rank.
-     * Explicit status wins over a concurrent bare [render].
+     * Raise loading / older immediately so the spinner appears at once, then rank.
+     * Clearing loading (false) is applied only with the ranked result so a first-load
+     * empty or error frame cannot flash between the status clear and the first list.
+     * Explicit status still wins over a concurrent bare [render] via keep-null flags.
      */
     private suspend fun renderNow(loading: Boolean, trouble: String?, older: Boolean) {
         val seq = renderSeq.incrementAndGet()
         val patch = TroublePatch.Set(trouble)
-        ui.update { applyStatusFlags(it, loading, patch, older) }
+        if (loading || older) {
+            ui.update {
+                applyStatusFlags(
+                    latest = it,
+                    loading = if (loading) true else null,
+                    trouble = patch,
+                    older = if (older) true else null,
+                )
+            }
+        }
         withContext(Dispatchers.Default) {
             renderLocked(
                 loading = loading,
