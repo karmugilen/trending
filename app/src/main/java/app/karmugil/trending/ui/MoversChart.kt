@@ -160,6 +160,7 @@ internal fun MoversCollapsibleSection(
     onSelect: (MoverSeries) -> Unit,
     modifier: Modifier = Modifier,
     repoMetaById: Map<String, MergedRepoMeta> = emptyMap(),
+    samplesById: Map<String, List<TimedScore>>? = null,
 ) {
     val topStories = remember(stories) { stories.distinctBy { it.id }.take(5) }
     if (topStories.isEmpty()) return
@@ -170,11 +171,12 @@ internal fun MoversCollapsibleSection(
     val windowSec = spec.windowSec
 
     if (!expanded) {
-        val collapsedChart = remember(topStories, feedId, mode, nowSec / 60, windowSec, deltaMode, repoMetaById) {
+        val effectiveSamples = samplesById ?: emptyMap()
+        val collapsedChart = remember(topStories, feedId, mode, nowSec / 60, windowSec, deltaMode, repoMetaById, effectiveSamples) {
             buildTopOverview(
                 stories = topStories,
                 feedId = feedId,
-                samplesById = emptyMap(),
+                samplesById = effectiveSamples,
                 nowSec = nowSec,
                 windowSec = windowSec,
                 deltaMode = deltaMode,
@@ -201,14 +203,24 @@ internal fun MoversCollapsibleSection(
     }
 
     val context = LocalContext.current
-    val samplesById by produceState(
+    val loadedSamples by produceState(
         initialValue = emptyMap<String, List<TimedScore>>(),
+        samplesById,
         topStories,
         nowSec / 60,
         windowSec,
     ) {
-        val since = nowSec - windowSec
-        val ids = topStories.map { it.id }
+        if (samplesById != null) {
+            value = samplesById
+            return@produceState
+        }
+        val since = (nowSec - windowSec - 86_400L).coerceAtLeast(0L)
+        val ids = topStories.flatMap { s ->
+            buildList {
+                add(s.id)
+                repoMetaById[s.id]?.aliasIds?.let { addAll(it) }
+            }
+        }
         value = withContext(Dispatchers.IO) {
             try {
                 SnapshotStore.get(context).samplesForIds(ids, since).mapValues { (_, samples) ->
@@ -221,11 +233,12 @@ internal fun MoversCollapsibleSection(
             }
         }
     }
-    val chart = remember(topStories, feedId, samplesById, nowSec / 60, windowSec, deltaMode, mode, repoMetaById) {
+    val effectiveSamples = samplesById ?: loadedSamples
+    val chart = remember(topStories, feedId, effectiveSamples, nowSec / 60, windowSec, deltaMode, mode, repoMetaById) {
         buildTopOverview(
             stories = topStories,
             feedId = feedId,
-            samplesById = samplesById,
+            samplesById = effectiveSamples,
             nowSec = nowSec,
             windowSec = windowSec,
             deltaMode = deltaMode,
@@ -949,7 +962,7 @@ private fun MoverTimeRow(
     val colors = MaterialTheme.colorScheme
     val primary = primaryMetricLabel(series, deltaMode)
     val secondary = secondaryMetricLabel(series, deltaMode)
-    val showEst = !series.measured && series.hasGain
+    val showEst = !series.measured && series.hasGain && series.gainSpanLabel == null
     Row(
         Modifier
             .fillMaxWidth()
@@ -1020,26 +1033,31 @@ private fun MoverTimeRow(
     }
 }
 
+private fun gainLabel(series: MoverSeries): String {
+    val base = signedCompact(series.delta)
+    return if (!series.gainSpanLabel.isNullOrEmpty()) "$base in ${series.gainSpanLabel}" else base
+}
+
 private fun primaryMetricLabel(series: MoverSeries, deltaMode: Boolean): String = if (series.isGithub) {
     when {
         !series.hasGain -> "${formatCompactCount(series.currentScore)}★"
-        deltaMode -> signedCompact(series.delta)
+        deltaMode -> gainLabel(series)
         else -> "${formatCompactCount(series.currentScore)}★"
     }
 } else {
-    if (deltaMode) signedCompact(series.delta) else formatPoints(series.currentScore)
+    if (deltaMode) gainLabel(series) else formatPoints(series.currentScore)
 }
 
 private fun secondaryMetricLabel(series: MoverSeries, deltaMode: Boolean): String? = if (series.isGithub) {
     when {
         !series.hasGain -> null
         deltaMode && series.currentScore >= 1.0 -> "${formatCompactCount(series.currentScore)}★"
-        !deltaMode && series.delta >= 1.0 -> signedCompact(series.delta)
+        !deltaMode && series.delta >= 1.0 -> gainLabel(series)
         else -> null
     }
 } else {
     when {
-        !deltaMode && series.delta >= 1.0 -> signedCompact(series.delta)
+        !deltaMode && series.delta >= 1.0 -> gainLabel(series)
         deltaMode && series.currentScore >= 1.0 -> formatPoints(series.currentScore)
         else -> null
     }
