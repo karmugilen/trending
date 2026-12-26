@@ -1911,7 +1911,19 @@ internal fun GrowthSparkChart(
 ) {
     if (series.cumulative.size < 2 || series.rates.size < 2) return
     // Flat / empty / +0 growth is noise — never show it.
-    if (series.delta < 1f) return
+    if (!series.delta.isFinite() || series.delta < 1f) return
+    if (style == ChartStyle.DOTS) {
+        DotGrowthChart(
+            series = series,
+            unit = unit,
+            startLabel = startLabel,
+            midLabel = midLabel,
+            endLabel = endLabel,
+            color = color,
+            modifier = modifier,
+        )
+        return
+    }
     val deltaText = remember(series.delta, series.cumulative.lastOrNull()) {
         val d = series.delta
         when {

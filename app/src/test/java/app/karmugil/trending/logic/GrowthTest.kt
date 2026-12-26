@@ -137,13 +137,14 @@ class GrowthTest {
     }
 
     @Test
-    fun chartStyle_from_roundTrips_andFallsBackToBars() {
+    fun chartStyle_from_roundTrips_andFallsBackToDots() {
         for (style in ChartStyle.entries) {
             assertEquals(style, ChartStyle.from(style.key))
         }
-        assertEquals(ChartStyle.BARS, ChartStyle.from(null))
-        assertEquals(ChartStyle.BARS, ChartStyle.from(""))
-        assertEquals(ChartStyle.BARS, ChartStyle.from("unknown-style"))
+        assertEquals(ChartStyle.BARS, ChartStyle.from("bars"))
+        assertEquals(ChartStyle.DOTS, ChartStyle.from(null))
+        assertEquals(ChartStyle.DOTS, ChartStyle.from(""))
+        assertEquals(ChartStyle.DOTS, ChartStyle.from("unknown-style"))
     }
 
     @Test

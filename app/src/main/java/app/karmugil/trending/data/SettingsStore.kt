@@ -8,9 +8,11 @@ import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.FeedCatalog
 import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.FeedVisibility
+import app.karmugil.trending.logic.MAX_MUTED
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.normalizeMute
 import app.karmugil.trending.session.SeenMarks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,7 +43,7 @@ data class Settings(
     val dynamicColor: Boolean = true,
     val hideSpam: Boolean = true,
     /** Growth chart look on story cards. */
-    val chartStyle: ChartStyle = ChartStyle.BARS,
+    val chartStyle: ChartStyle = ChartStyle.DOTS,
     /** Real history only, or real plus estimated charts. */
     val chartMethod: ChartMethod = ChartMethod.ESTIMATE,
     /** Open links in a Custom Tab over the app instead of the browser app. */
@@ -87,6 +89,16 @@ data class Settings(
     val showNew: Boolean = false,
     /** Show the Spikes top tab. Default off; turn on in Settings. */
     val showSpikes: Boolean = false,
+    /** Compact card layout in the feed. */
+    val compactCards: Boolean = true,
+    /** Keep dot animations still. */
+    val reduceMotion: Boolean = false,
+    /** Swipe actions on story cards. */
+    val swipeActions: Boolean = true,
+    /** Movers chart expanded in the feed. */
+    val showMovers: Boolean = false,
+    /** Words or domains to hide across feeds, Radar, and alerts. */
+    val muted: List<String> = emptyList(),
 ) {
     fun alertConfig(): AlertConfig = AlertConfig(
         breaking = notifyBreaking,
@@ -205,6 +217,7 @@ class SettingsStore private constructor(context: Context) {
         intervalMin = s.intervalMin.coerceAtLeast(15),
         interests = s.interests.map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }.take(MAX_INTERESTS),
+        muted = s.muted.mapNotNull(::normalizeMute).distinct().take(MAX_MUTED),
     ).withAtLeastOneFeed()
 
     private fun read(): Settings = clean(
@@ -251,6 +264,11 @@ class SettingsStore private constructor(context: Context) {
             showTrendshift = prefs.getBoolean("showTrendshift", true),
             showNew = prefs.getBoolean("showNew", false),
             showSpikes = prefs.getBoolean("showSpikes", false),
+            compactCards = prefs.getBoolean("compactCards", true),
+            reduceMotion = prefs.getBoolean("reduceMotion", false),
+            swipeActions = prefs.getBoolean("swipeActions", true),
+            showMovers = prefs.getBoolean("showMovers", false),
+            muted = strings("muted"),
         ),
     )
 
@@ -296,6 +314,11 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("showTrendshift", s.showTrendshift)
             .putBoolean("showNew", s.showNew)
             .putBoolean("showSpikes", s.showSpikes)
+            .putBoolean("compactCards", s.compactCards)
+            .putBoolean("reduceMotion", s.reduceMotion)
+            .putBoolean("swipeActions", s.swipeActions)
+            .putBoolean("showMovers", s.showMovers)
+            .putString("muted", JSONArray(s.muted).toString())
             .remove("ghEngagement")
             .apply()
     }

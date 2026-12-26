@@ -10,6 +10,8 @@ package app.karmugil.trending.logic
 
 /** How growth charts draw on story cards. */
 enum class ChartStyle(val key: String, val label: String) {
+    /** Dot-matrix columns showing cumulative growth. */
+    DOTS("dots", "Dots"),
     /** Per-step bars with the running total line on top. */
     BARS("bars", "Bars + line"),
     /** Only the running total line. */
@@ -18,7 +20,7 @@ enum class ChartStyle(val key: String, val label: String) {
     OFF("off", "Off");
 
     companion object {
-        fun from(key: String?): ChartStyle = entries.firstOrNull { it.key == key } ?: BARS
+        fun from(key: String?): ChartStyle = entries.firstOrNull { it.key == key } ?: DOTS
     }
 }
 

@@ -1,6 +1,8 @@
 package app.karmugil.trending.ui
 
+import android.content.Context
 import android.os.Build
+import android.provider.Settings as AndroidSettings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -12,13 +14,21 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.ThemeMode
 import kotlin.math.abs
@@ -299,13 +309,35 @@ fun TrendingTheme(
     }
 
     val animatedScheme = animateColorScheme(rawScheme)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var systemReduceMotion by remember(context) { mutableStateOf(isSystemReduceMotion(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemReduceMotion = isSystemReduceMotion(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val reduceMotion = settings.reduceMotion || systemReduceMotion
 
-    MaterialTheme(
-        colorScheme = animatedScheme,
-        typography = TrendingTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
+        MaterialTheme(
+            colorScheme = animatedScheme,
+            typography = TrendingTypography,
+            content = content,
+        )
+    }
 }
+
+private fun isSystemReduceMotion(context: Context): Boolean = runCatching {
+    AndroidSettings.Global.getFloat(
+        context.contentResolver,
+        AndroidSettings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    ) == 0f
+}.getOrDefault(false)
 
 @Composable
 private fun animateColorScheme(scheme: ColorScheme): ColorScheme {
