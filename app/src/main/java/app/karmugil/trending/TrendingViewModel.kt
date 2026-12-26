@@ -28,6 +28,7 @@ import app.karmugil.trending.logic.canonicalSeenToken
 import app.karmugil.trending.logic.isMuted
 import app.karmugil.trending.logic.removeMute
 import app.karmugil.trending.notify.AlertCenter
+import app.karmugil.trending.notify.BatteryGate
 import app.karmugil.trending.session.DefaultInterestEdits
 import app.karmugil.trending.session.DefaultSeenMarks
 import app.karmugil.trending.session.FeedSession
@@ -40,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class TrendingUi(
@@ -146,6 +148,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
             refreshStackAdvisory()
         },
         onCheckStackAdvisory = { refreshStackAdvisory() },
+        isBatteryLow = { BatteryGate.isLow(getApplication()) },
     )
 
     init {
@@ -166,7 +169,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         val s = settings.value
         if (s.stackDependencies.isEmpty()) {
             if (_ui.value.stackAdvisory != null) {
-                _ui.value = _ui.value.copy(stackAdvisory = null)
+                _ui.update { it.copy(stackAdvisory = null) }
             }
             return
         }
@@ -189,7 +192,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
                         story.id !in dismissedSet &&
                         !isMuted(story, s.muted)
                 }
-                _ui.value = _ui.value.copy(stackAdvisory = top)
+                _ui.update { it.copy(stackAdvisory = top) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -206,7 +209,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         }
         markSeen(storyId)
         if (_ui.value.stackAdvisory?.id == storyId) {
-            _ui.value = _ui.value.copy(stackAdvisory = null)
+            _ui.update { it.copy(stackAdvisory = null) }
         }
         refreshStackAdvisory()
     }
@@ -287,7 +290,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
         if (changed) {
             feed.applySeen(next)
             if (cur.stackAdvisory?.id == id) {
-                _ui.value = _ui.value.copy(stackAdvisory = null)
+                _ui.update { it.copy(stackAdvisory = null) }
                 refreshStackAdvisory()
             }
         }

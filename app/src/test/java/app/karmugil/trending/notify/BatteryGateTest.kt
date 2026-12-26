@@ -16,10 +16,26 @@ class BatteryGateTest {
     }
 
     @Test
-    fun lowAtOrBelowThreshold() {
-        assertTrue(BatteryGate.isLowPercent(0))
-        assertTrue(BatteryGate.isLowPercent(15))
-        assertFalse(BatteryGate.isLowPercent(16))
-        assertFalse(BatteryGate.isLowPercent(null))
+    fun lowAtOrBelowThresholdWhenNotCharging() {
+        assertTrue(BatteryGate.isLow(0, charging = false))
+        assertTrue(BatteryGate.isLow(15, charging = false))
+        assertFalse(BatteryGate.isLow(16, charging = false))
+        assertFalse(BatteryGate.isLow(null, charging = false))
+    }
+
+    @Test
+    fun notLowWhileChargingEvenAtFivePercent() {
+        assertFalse(BatteryGate.isLow(5, charging = true))
+        assertFalse(BatteryGate.isLow(0, charging = true))
+        assertFalse(BatteryGate.isLow(15, charging = true))
+    }
+
+    @Test
+    fun chargingStatusHelpers() {
+        // BatteryManager constants: CHARGING=2, FULL=5, DISCHARGING=3
+        assertTrue(BatteryGate.isChargingStatus(2))
+        assertTrue(BatteryGate.isChargingStatus(5))
+        assertFalse(BatteryGate.isChargingStatus(3))
+        assertFalse(BatteryGate.isChargingStatus(-1))
     }
 }
