@@ -50,10 +50,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,6 +94,8 @@ fun SavedScreen(
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveBottom = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
+    val latestSaved by rememberUpdatedState(saved)
 
     var query by rememberSaveable { mutableStateOf("") }
     var filterName by rememberSaveable { mutableStateOf(SavedFilter.ALL.name) }
@@ -110,7 +114,7 @@ fun SavedScreen(
     }
 
     fun removeWithUndo(item: Saved) {
-        val before = saved
+        val before = latestSaved
         onRemove(item.story)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
@@ -135,7 +139,7 @@ fun SavedScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 8.dp,
-                    bottom = navBottom + bottomBarPadding + 24.dp,
+                    bottom = effectiveBottom + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -320,16 +324,22 @@ fun SavedScreen(
                         items(visible, key = { it.story.id }) { item ->
                             val read = item.story.id in seenSet
                             if (swipeActions) {
+                                val currentItem by rememberUpdatedState(item)
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
                                         if (value == SwipeToDismissBoxValue.EndToStart) {
-                                            removeWithUndo(item)
+                                            removeWithUndo(currentItem)
                                             true
                                         } else {
                                             false
                                         }
                                     },
                                 )
+                                LaunchedEffect(item.story.id, dismissState.currentValue) {
+                                    if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                                        dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                                    }
+                                }
                                 SwipeToDismissBox(
                                     state = dismissState,
                                     modifier = Modifier
@@ -399,7 +409,7 @@ fun SavedScreen(
                 hostState = snackbar,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = navBottom + bottomBarPadding + 8.dp),
+                    .padding(bottom = effectiveBottom + 8.dp),
             )
         }
     }

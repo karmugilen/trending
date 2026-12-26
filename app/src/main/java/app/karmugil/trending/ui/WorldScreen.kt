@@ -37,6 +37,7 @@ import app.karmugil.trending.data.WorldMostReadItem
 import app.karmugil.trending.data.WorldNewsItem
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.ui.feed.DotSkeletonCard
 
 /** World tab body: In the news, Most read, attribution. */
 fun LazyListScope.worldFeedList(
@@ -63,7 +64,7 @@ fun LazyListScope.worldFeedList(
             WorldErrorCard(ui.trouble, onRetry = onRetry, modifier = pad)
         }
         feed == null -> items(5) { index ->
-            WorldSkeletonCard(seed = index, modifier = pad.padding(bottom = 8.dp))
+            DotSkeletonCard(seed = index, compact = false, modifier = pad.padding(bottom = 8.dp))
         }
         feed.isEmpty -> item(key = "worldEmpty") {
             EmptyWorld(pad)
@@ -380,23 +381,6 @@ private fun WorldErrorCard(message: String, onRetry: () -> Unit, modifier: Modif
             onClick = onRetry,
             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
         ) { Text("Try again") }
-    }
-}
-
-@Composable
-private fun WorldSkeletonCard(seed: Int, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        DotSkeleton(
-            seed = seed,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(92.dp)
-                .padding(8.dp),
-        )
     }
 }
 

@@ -35,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.unit.Dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -235,33 +234,6 @@ class MainActivity : ComponentActivity() {
                             )
 
                             AppTab.FEED -> {
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val bottomBarPadding: Dp = navBarPadding
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val scrollToTopSignal: Int = feedScrollToTopSignal
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val compactCards: Boolean = settings.compactCards
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val swipeActions: Boolean = settings.swipeActions
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val showMovers: Boolean = settings.showMovers
-                                // merge: pass to TrendingScreen
-                                @Suppress("UNUSED_VARIABLE")
-                                val onShowMovers: (Boolean) -> Unit = { show ->
-                                    store.update { it.copy(showMovers = show) }
-                                }
-                                // merge: pass to TrendingScreen (TrendingActions.onMute / onUnmute)
-                                @Suppress("UNUSED_VARIABLE")
-                                val onMute: (String) -> Unit = model::mute
-                                // merge: pass to TrendingScreen (TrendingActions.onMute / onUnmute)
-                                @Suppress("UNUSED_VARIABLE")
-                                val onUnmute: (String) -> Unit = model::unmute
-
                                 TrendingScreen(
                                     ui = ui,
                                     notifying = settings.notify && notificationsAllowed,
@@ -271,6 +243,15 @@ class MainActivity : ComponentActivity() {
                                     hasInterests = settings.interests.isNotEmpty(),
                                     interests = settings.interests,
                                     feedVisibility = settings.feedVisibility(),
+                                    compactCards = settings.compactCards,
+                                    swipeActions = settings.swipeActions,
+                                    showMovers = settings.showMovers,
+                                    onShowMovers = { show ->
+                                        store.update { it.copy(showMovers = show) }
+                                    },
+                                    bottomBarPadding = navBarPadding,
+                                    scrollToTopSignal = feedScrollToTopSignal,
+                                    showNavOverflow = false,
                                     actions = TrendingActions(
                                         onSource = model::selectSource,
                                         onMode = model::selectMode,
@@ -312,6 +293,8 @@ class MainActivity : ComponentActivity() {
                                         onDiscussions = model::discussions,
                                         onAddInterest = model::addInterestKeyword,
                                         onRemoveInterest = model::removeInterestKeyword,
+                                        onMute = model::mute,
+                                        onUnmute = model::unmute,
                                     ),
                                 )
                             }

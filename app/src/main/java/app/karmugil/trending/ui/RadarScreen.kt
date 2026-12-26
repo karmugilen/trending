@@ -77,6 +77,7 @@ fun RadarScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveBottom = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
     val listState = rememberLazyListState()
 
     val seenSet = remember(seen) { seen.toHashSet() }
@@ -142,7 +143,7 @@ fun RadarScreen(
                 color = colors.outlineVariant.copy(alpha = 0.4f),
             )
 
-            val listBottomPadding = navBottom + bottomBarPadding + 24.dp
+            val listBottomPadding = effectiveBottom + 24.dp
 
             when {
                 briefing == null && loading -> {

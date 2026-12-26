@@ -159,8 +159,10 @@ fun TrendingScreen(
     onShowMovers: (Boolean) -> Unit = {},
     bottomBarPadding: Dp = 0.dp,
     scrollToTopSignal: Int = 0,
+    showNavOverflow: Boolean = bottomBarPadding == 0.dp,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
     val view = LocalView.current
     val buzz: () -> Unit = { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
     val scope = rememberCoroutineScope()
@@ -173,12 +175,8 @@ fun TrendingScreen(
     var sheetStoryFallback by remember { mutableStateOf<Story?>(null) }
     var focusStoryId by remember { mutableStateOf<String?>(null) }
     var moversDeltaMode by rememberSaveable { mutableStateOf(false) }
-    var moversExpanded by rememberSaveable { mutableStateOf(showMovers) }
+    var moversExpanded by remember(showMovers) { mutableStateOf(showMovers) }
     var lastScrollSignal by rememberSaveable { mutableIntStateOf(scrollToTopSignal) }
-
-    LaunchedEffect(showMovers) {
-        moversExpanded = showMovers
-    }
 
     LaunchedEffect(scrollToTopSignal) {
         if (scrollToTopSignal != lastScrollSignal) {
@@ -186,6 +184,8 @@ fun TrendingScreen(
             val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
             if (atTop) {
                 actions.onRefresh()
+            } else if (reduceMotion) {
+                listState.scrollToItem(0)
             } else {
                 listState.animateScrollToItem(0)
             }
@@ -310,10 +310,16 @@ fun TrendingScreen(
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val effectiveBottomPadding = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
-    val showOverflow = bottomBarPadding == 0.dp
+    val showOverflow = showNavOverflow
+
+    var isWideScreen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
         val wide = maxWidth >= 700.dp
+        isWideScreen = wide
+        LaunchedEffect(wide) {
+            if (wide && showFilters) showFilters = false
+        }
         val list = FeedListState(
             ui = ui,
             seen = seen,
@@ -373,12 +379,17 @@ fun TrendingScreen(
         )
     }
 
-    // Switching feeds, sort or time window starts back at the top.
-    LaunchedEffect(ui.feedId, ui.mode, ui.hours, ui.spikesView) {
-        if (listState.firstVisibleItemIndex > 3) listState.scrollToItem(0)
+    // Switching feeds, sort or time window starts back at the top without wiping scroll state on tab return or rotation.
+    val feedScrollKey = "${ui.feedId.name}:${ui.mode.name}:${ui.hours}:${ui.spikesView.name}"
+    var lastFeedScrollKey by rememberSaveable { mutableStateOf(feedScrollKey) }
+    LaunchedEffect(feedScrollKey) {
+        if (feedScrollKey != lastFeedScrollKey) {
+            lastFeedScrollKey = feedScrollKey
+            if (listState.firstVisibleItemIndex > 3) listState.scrollToItem(0)
+        }
     }
 
-    if (showFilters && !ui.world) {
+    if (showFilters && !isWideScreen && !ui.world) {
         FilterSheet(
             ui = ui,
             hasInterests = hasInterests,
@@ -555,7 +566,8 @@ private fun WideFeedLayout(
     bottomPadding: Dp,
 ) {
     val ui = list.ui
-    val insets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+    val horizontalSide = if (header.showOverflow) WindowInsetsSides.Horizontal else WindowInsetsSides.End
+    val insets = WindowInsets.safeDrawing.only(horizontalSide + WindowInsetsSides.Top)
     var isPulling by remember { mutableStateOf(false) }
     LaunchedEffect(ui.loading) {
         if (!ui.loading) isPulling = false

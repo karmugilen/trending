@@ -52,6 +52,7 @@ import app.karmugil.trending.ui.AppIcons
 import app.karmugil.trending.ui.DotLandscape
 import app.karmugil.trending.ui.DotRadar
 import app.karmugil.trending.ui.DotSkeleton
+import app.karmugil.trending.ui.LocalReduceMotion
 import kotlinx.coroutines.launch
 
 /** Loading card placeholder backed by [DotSkeleton]. */
@@ -403,6 +404,7 @@ internal fun ScrollToTopButton(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val reduceMotion = LocalReduceMotion.current
     val show by remember { derivedStateOf { listState.firstVisibleItemIndex > 6 } }
     AnimatedVisibility(
         visible = show,
@@ -410,7 +412,13 @@ internal fun ScrollToTopButton(
         enter = fadeIn() + scaleIn(),
         exit = fadeOut() + scaleOut(),
     ) {
-        SmallFloatingActionButton(onClick = { scope.launch { listState.animateScrollToItem(0) } }) {
+        SmallFloatingActionButton(
+            onClick = {
+                scope.launch {
+                    if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+                }
+            },
+        ) {
             Icon(AppIcons.ArrowUp, contentDescription = "Back to top")
         }
     }

@@ -63,8 +63,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,10 +120,14 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
     val reduceMotion = LocalReduceMotion.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveBottom = if (bottomBarPadding > 0.dp) bottomBarPadding else navBottom
+    var lastAlertsSignal by rememberSaveable { mutableIntStateOf(0) }
 
-    // Opened from the alerts bell: jump straight to Alerts (0=Header, 1=Look, 2=Feeds, 3=Alerts).
+    // Opened from the alerts bell: jump straight to Alerts (0=Header, 1=Look, 2=Feeds, 3=Alerts)
+    // once per signal so returning to Settings or rotating preserves the user's scroll position.
     LaunchedEffect(alertsScrollSignal) {
-        if (alertsScrollSignal > 0) {
+        if (alertsScrollSignal > lastAlertsSignal) {
+            lastAlertsSignal = alertsScrollSignal
             if (reduceMotion) {
                 listState.scrollToItem(3)
             } else {
@@ -146,7 +152,7 @@ fun SettingsScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 12.dp,
-                    bottom = navBottom + bottomBarPadding + 24.dp,
+                    bottom = effectiveBottom + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
@@ -646,7 +652,7 @@ fun SettingsScreen(
 
                         SettingDivider()
                         SettingItemContainer(
-                            icon = NavIcons.Block,
+                            icon = AppIcons.Block,
                             title = "Muted words and sites",
                             subtitle = "Hide matching stories across feeds, Radar, and alerts (${settings.muted.size}/$MAX_MUTED)",
                         ) {

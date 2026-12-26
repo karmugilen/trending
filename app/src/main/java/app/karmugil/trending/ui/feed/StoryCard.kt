@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -192,7 +193,10 @@ internal fun StoryCard(
 
     // Swipe state: offset is read only inside graphicsLayer so dragging never recomposes card content.
     val offsetX = remember(story.id) { Animatable(0f) }
-    val swipeDirection by remember {
+    LaunchedEffect(swipeActions) {
+        if (!swipeActions && offsetX.value != 0f) offsetX.snapTo(0f)
+    }
+    val swipeDirection by remember(offsetX) {
         derivedStateOf {
             when {
                 offsetX.value > 2f -> 1
@@ -219,58 +223,61 @@ internal fun StoryCard(
                 var crossedThreshold = false
                 var lastDamped = 0f
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) {
-                        if (lockedHorizontal) {
-                            change.consume()
-                            if (abs(lastDamped) >= thresholdPx) {
-                                if (lastDamped > 0f) latestSwipeRight() else latestSwipeLeft()
-                            }
-                        }
-                        break
-                    }
-                    val delta = change.positionChange()
-                    if (!lockedHorizontal) {
-                        if (change.isConsumed) break
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        if (hypot(totalDx, totalDy) > touchSlop) {
-                            // Require clearly horizontal motion so vertical scrolling never triggers swipes.
-                            if (abs(totalDx) > abs(totalDy) * 1.5f) {
-                                lockedHorizontal = true
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (lockedHorizontal) {
                                 change.consume()
-                                lastDamped = dampOffset(totalDx, thresholdPx, maxDragPx)
-                                scope.launch { offsetX.snapTo(lastDamped) }
-                            } else {
-                                break
+                                if (abs(lastDamped) >= thresholdPx) {
+                                    if (lastDamped > 0f) latestSwipeRight() else latestSwipeLeft()
+                                }
                             }
+                            break
                         }
-                    } else {
-                        change.consume()
-                        totalDx += delta.x
-                        lastDamped = dampOffset(totalDx, thresholdPx, maxDragPx)
-                        val nowCrossed = abs(lastDamped) >= thresholdPx
-                        if (nowCrossed && !crossedThreshold) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        }
-                        crossedThreshold = nowCrossed
-                        scope.launch { offsetX.snapTo(lastDamped) }
-                    }
-                }
-                if (lockedHorizontal) {
-                    scope.launch {
-                        if (latestReduceMotion) {
-                            offsetX.snapTo(0f)
+                        val delta = change.positionChange()
+                        if (!lockedHorizontal) {
+                            if (change.isConsumed) break
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (hypot(totalDx, totalDy) > touchSlop) {
+                                // Require clearly horizontal motion so vertical scrolling never triggers swipes.
+                                if (abs(totalDx) > abs(totalDy) * 1.5f) {
+                                    lockedHorizontal = true
+                                    change.consume()
+                                    lastDamped = dampOffset(totalDx, thresholdPx, maxDragPx)
+                                    scope.launch { offsetX.snapTo(lastDamped) }
+                                } else {
+                                    break
+                                }
+                            }
                         } else {
-                            offsetX.animateTo(
-                                0f,
-                                spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            )
+                            change.consume()
+                            totalDx += delta.x
+                            lastDamped = dampOffset(totalDx, thresholdPx, maxDragPx)
+                            val nowCrossed = abs(lastDamped) >= thresholdPx
+                            if (nowCrossed && !crossedThreshold) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            crossedThreshold = nowCrossed
+                            scope.launch { offsetX.snapTo(lastDamped) }
+                        }
+                    }
+                } finally {
+                    if (lockedHorizontal) {
+                        scope.launch {
+                            if (latestReduceMotion) {
+                                offsetX.snapTo(0f)
+                            } else {
+                                offsetX.animateTo(
+                                    0f,
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -695,7 +702,10 @@ private fun ComfortableCardBody(
             if (read) {
                 Text("Read", style = MaterialTheme.typography.labelSmall, color = faded, maxLines = 1)
             }
-            IconButton(onClick = onToggleSaved, modifier = Modifier.size(32.dp)) {
+            IconButton(
+                onClick = onToggleSaved,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
                 Icon(
                     if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
                     contentDescription = if (saved) "Remove from saved" else "Save for later",

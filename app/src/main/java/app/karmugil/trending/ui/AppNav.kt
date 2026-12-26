@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -86,6 +87,7 @@ fun AppNavShell(
             .background(colors.background),
     ) {
         val useRail = maxWidth >= AppNavWideBreakpoint
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (useRail) {
             Row(Modifier.fillMaxSize()) {
                 AppNavRail(
@@ -94,21 +96,23 @@ fun AppNavShell(
                     onSelect = onSelect,
                 )
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    content(0.dp)
+                    // Wide screens use the side rail; pass the plain system nav inset.
+                    content(navBottom)
                 }
             }
         } else {
             val density = LocalDensity.current
-            var barHeight by remember { mutableStateOf(AppNavBarMinHeight) }
+            var barTotalHeight by remember { mutableStateOf(AppNavBarMinHeight + navBottom) }
             Box(Modifier.fillMaxSize()) {
-                content(barHeight)
+                // Bottom bar height already includes the system navigation bar inset.
+                content(barTotalHeight)
                 AppNavBar(
                     selected = selected,
                     radarCount = radarCount,
                     onSelect = onSelect,
-                    onMeasuredHeight = { px ->
+                    onMeasuredTotalHeight = { px ->
                         val dp = with(density) { px.toDp() }
-                        if (dp >= AppNavBarMinHeight) barHeight = dp
+                        if (dp >= AppNavBarMinHeight) barTotalHeight = dp
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
@@ -122,12 +126,14 @@ private fun AppNavBar(
     selected: AppTab,
     radarCount: Int,
     onSelect: (AppTab) -> Unit,
-    onMeasuredHeight: (Int) -> Unit,
+    onMeasuredTotalHeight: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { onMeasuredTotalHeight(it.height) },
         color = colors.surfaceContainerLow,
         tonalElevation = 2.dp,
     ) {
@@ -144,7 +150,6 @@ private fun AppNavBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = AppNavBarMinHeight)
-                    .onSizeChanged { onMeasuredHeight(it.height) }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
