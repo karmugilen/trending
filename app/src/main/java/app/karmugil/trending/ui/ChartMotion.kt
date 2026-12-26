@@ -3,28 +3,41 @@ package app.karmugil.trending.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.util.Collections
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.sin
 
 /**
- * True while the feed LazyColumn is scrolling or flinging. Charts that first
- * appear in this state snap to finished; tip pulses stay off.
+ * Stable scroll signal for the feed list. Charts must not read [isScrolling] or
+ * [isFastFling] during composition — only inside effects (snapshotFlow) or draw.
+ * Updating these fields must not recompose story cards.
  */
-val LocalFeedScrolling = compositionLocalOf { false }
+@Stable
+class FeedScrollSignal {
+    var isScrolling: Boolean by mutableStateOf(false)
+        internal set
+
+    /** True only during a high-velocity fling; cleared when scroll settles. */
+    var isFastFling: Boolean by mutableStateOf(false)
+        internal set
+}
+
+val LocalFeedScrollSignal = staticCompositionLocalOf { FeedScrollSignal() }
 
 /**
  * Session-scoped "already revealed" set so card charts fill once per story
@@ -49,31 +62,41 @@ internal val ChartRevealEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 /** Ease for Change/Score and selection morphs (~200ms). */
 internal val ChartMorphEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 
+/** Velocity (px/s) above which an incoming card skips reveal and shows finished. */
+internal const val FastFlingVelocityPx = 2400f
+
 /**
- * Progress 0→1 for a one-shot reveal. Skips when [reduceMotion], [forceFinished]
- * (fast fling / scrolling), or the story was already revealed this session.
+ * Progress 0→1 for a one-shot reveal. Skips when [reduceMotion], when the
+ * story was already revealed this session, or when the card first appears
+ * during a fast fling. Running reveals are never cancelled by scroll.
  * Reads of [Animatable.value] belong in draw / graphicsLayer only.
  */
 @Composable
 internal fun rememberChartRevealProgress(
     storyId: String,
     reduceMotion: Boolean,
-    forceFinished: Boolean,
     durationMs: Int = 350,
     staggerMs: Int = 0,
 ): Animatable<Float, *> {
+    val scroll = LocalFeedScrollSignal.current
     val already = remember(storyId) { ChartRevealSession.has(storyId) }
-    val start = if (reduceMotion || forceFinished || already) 1f else 0f
+    // Do not read scroll.isFastFling here — that would recompose every chart on fling.
+    val start = if (reduceMotion || already) 1f else 0f
     val progress = remember(storyId) { Animatable(start) }
-    val force = rememberUpdatedState(forceFinished)
-    LaunchedEffect(storyId, reduceMotion, forceFinished) {
-        if (reduceMotion || force.value) {
+    LaunchedEffect(storyId, reduceMotion) {
+        if (reduceMotion) {
             progress.snapTo(1f)
             ChartRevealSession.claim(storyId)
             return@LaunchedEffect
         }
         if (ChartRevealSession.has(storyId)) {
             progress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        // Skip only when this card appears mid fast-fling.
+        if (scroll.isFastFling) {
+            progress.snapTo(1f)
+            ChartRevealSession.claim(storyId)
             return@LaunchedEffect
         }
         ChartRevealSession.claim(storyId)
@@ -88,27 +111,38 @@ internal fun rememberChartRevealProgress(
 }
 
 /**
- * Soft 0..1 pulse for the newest tip, driven only while [active].
- * Stops the coroutine when inactive so idle screens burn no frames.
+ * Soft 0..1 pulse for about [cycles] beats after [triggerKey] changes, then stops
+ * so an idle screen requests no frames. Pauses while the feed is scrolling.
+ * Reads of [Animatable.value] belong in draw only.
  */
 @Composable
 internal fun rememberTipPulse(
-    active: Boolean,
+    triggerKey: Any?,
     reduceMotion: Boolean,
+    cycles: Int = 3,
 ): Animatable<Float, *> {
     val pulse = remember { Animatable(0f) }
-    LaunchedEffect(active, reduceMotion) {
-        if (!active || reduceMotion) {
+    val scroll = LocalFeedScrollSignal.current
+    LaunchedEffect(triggerKey, reduceMotion, cycles) {
+        if (triggerKey == null || reduceMotion || cycles <= 0) {
             pulse.snapTo(0f)
             return@LaunchedEffect
         }
-        pulse.animateTo(
-            1f,
-            infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-        )
+        // Wait until the list is still so the pulse is visible.
+        if (scroll.isScrolling) {
+            snapshotFlow { scroll.isScrolling }.first { !it }
+        }
+        repeat(cycles) {
+            if (scroll.isScrolling) {
+                snapshotFlow { scroll.isScrolling }.first { !it }
+            }
+            pulse.snapTo(0f)
+            pulse.animateTo(
+                1f,
+                tween(durationMillis = 1400, easing = LinearEasing),
+            )
+        }
+        pulse.snapTo(0f)
     }
     return pulse
 }
@@ -168,7 +202,6 @@ internal fun columnRevealFrac(progress: Float, col: Int, cols: Int): Float {
 internal fun tipPopScale(progress: Float): Float {
     if (!progress.isFinite() || progress < 0.82f || progress >= 1f) return 1f
     val t = ((progress - 0.82f) / 0.18f).coerceIn(0f, 1f)
-    // Quick overshoot then settle.
     return 1f + 0.22f * sin(t * PI.toFloat())
 }
 
@@ -353,7 +386,6 @@ internal fun buildStoryDotGeometry(
             if (r >= lit) {
                 unlit.add(0.2f, cx, cy, c, r)
             } else if (isLast && r == lit - 1) {
-                // Tip speedIndex carries measured bit in high nibble via +4 when soft.
                 tip = CachedTip(c, r, Offset(cx, cy), if (colMeas) spd else spd + 4)
             } else if (colMeas) {
                 val bright = 0.35f + 0.65f * (r + 1f) / rows

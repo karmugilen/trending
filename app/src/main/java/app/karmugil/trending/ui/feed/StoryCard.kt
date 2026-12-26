@@ -2,12 +2,8 @@ package app.karmugil.trending.ui.feed
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -185,18 +181,25 @@ internal fun StoryCard(
         !read && !isCritical && (story.has(Flags.BREAKOUT) || (story.has(Flags.RISING) && story.heat >= 40.0))
     }
 
-    // Only critical stories (stack affected or security) may pulse, and never when reduceMotion is on.
-    val pulseState: State<Float>? = if (isCritical && !reduceMotion) {
-        val transition = rememberInfiniteTransition(label = "criticalPulse")
-        transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-            label = "criticalAlpha",
-        )
-    } else {
-        null
+    // Critical stories pulse about 3 times then stop so idle screens burn no frames.
+    // Read the State only in drawBehind / graphicsLayer.
+    val criticalPulse = remember(story.id) { Animatable(1f) }
+    val criticalPulseState = remember(criticalPulse) {
+        object : State<Float> {
+            override val value: Float get() = criticalPulse.value
+        }
     }
+    LaunchedEffect(isCritical, reduceMotion, story.id) {
+        if (!isCritical || reduceMotion) {
+            criticalPulse.snapTo(1f)
+            return@LaunchedEffect
+        }
+        repeat(3) {
+            criticalPulse.animateTo(0.35f, tween(900))
+            criticalPulse.animateTo(1f, tween(900))
+        }
+    }
+    val pulseState: State<Float>? = if (isCritical && !reduceMotion) criticalPulseState else null
 
     val faded = colors.onSurfaceVariant.copy(alpha = if (read) 0.58f else 0.78f)
     val accent = when {

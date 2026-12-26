@@ -553,12 +553,10 @@ private fun MoversDotMatrixCanvas(
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = LocalReduceMotion.current
-    val scrolling = LocalFeedScrolling.current
     val overviewKey = "movers:" + series.joinToString(",") { it.id }
     val reveal = rememberChartRevealProgress(
         storyId = overviewKey,
         reduceMotion = reduceMotion,
-        forceFinished = scrolling,
         durationMs = 350,
         staggerMs = 0,
     )
@@ -572,9 +570,11 @@ private fun MoversDotMatrixCanvas(
         reduceMotion = reduceMotion,
         durationMs = 200,
     )
+    // Three soft tip pulses after reveal or selection change, then idle (no frames).
     val tipPulse = rememberTipPulse(
-        active = !scrolling && !reduceMotion,
+        triggerKey = selectedId to overviewKey,
         reduceMotion = reduceMotion,
+        cycles = 3,
     )
 
     val unlitLevels = remember { DotLevels(2) }

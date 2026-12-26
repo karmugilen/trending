@@ -250,11 +250,9 @@ internal fun DetailedPeriodDotChart(
     val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
     val reduceMotion = LocalReduceMotion.current
-    val scrolling = LocalFeedScrolling.current
     val reveal = rememberChartRevealProgress(
         storyId = storyId,
         reduceMotion = reduceMotion,
-        forceFinished = scrolling,
         durationMs = 350,
     )
     val morph = rememberChartMorphProgress(
@@ -545,11 +543,9 @@ internal fun DetailedDotMatrixChart(
     val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
     val reduceMotion = LocalReduceMotion.current
-    val scrolling = LocalFeedScrolling.current
     val reveal = rememberChartRevealProgress(
         storyId = storyId,
         reduceMotion = reduceMotion,
-        forceFinished = scrolling,
         durationMs = 350,
     )
     val morph = rememberChartMorphProgress(
