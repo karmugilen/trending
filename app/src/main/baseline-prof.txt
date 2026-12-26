@@ -1,0 +1,74 @@
+# Hand-written baseline profile for Trending cold start, feed, cards, and charts.
+# Syntax: HSP = Hot + Startup + Post-startup; class rules pre-allocate types.
+
+# --- Application / activity startup ---
+HSPLapp/karmugil/trending/TrendingApp;-><init>()V
+HSPLapp/karmugil/trending/TrendingApp;->onCreate()V
+HSPLapp/karmugil/trending/MainActivity;-><init>()V
+HSPLapp/karmugil/trending/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLapp/karmugil/trending/MainActivity;->onStart()V
+HSPLapp/karmugil/trending/TrendingViewModel;-><init>(Landroid/app/Application;)V
+Lapp/karmugil/trending/TrendingApp;
+Lapp/karmugil/trending/MainActivity;
+Lapp/karmugil/trending/TrendingViewModel;
+Lapp/karmugil/trending/TrendingUi;
+
+# --- Session / data path (first frame from cache) ---
+HSPLapp/karmugil/trending/session/FeedSession;-><init>(Lapp/karmugil/trending/data/SettingsStore;Lapp/karmugil/trending/data/FeedClient;Lapp/karmugil/trending/data/FeedCache;Lapp/karmugil/trending/notify/AlertCenter;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/MutableStateFlow;Ljava/util/HashMap;JLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
+HSPLapp/karmugil/trending/session/FeedSession;->bootstrap()V
+HSPLapp/karmugil/trending/session/FeedSession;->render(ZLjava/lang/String;Z)V
+HSPLapp/karmugil/trending/session/FeedSession;->coldStartUi(Lapp/karmugil/trending/data/Settings;Ljava/util/Map;JJLapp/karmugil/trending/logic/BucketWindow;)Lapp/karmugil/trending/TrendingUi;
+Lapp/karmugil/trending/session/FeedSession;
+Lapp/karmugil/trending/session/TabMemory;
+Lapp/karmugil/trending/session/TabMemoryStore;
+Lapp/karmugil/trending/data/FeedCache;
+Lapp/karmugil/trending/data/FeedClient;
+Lapp/karmugil/trending/data/SettingsStore;
+Lapp/karmugil/trending/data/SnapshotStore;
+Lapp/karmugil/trending/data/SavedStore;
+
+# --- Core JNI bridge used on every feed paint ---
+HSPLapp/karmugil/trending/core/TrendingCore;-><clinit>()V
+HSPLapp/karmugil/trending/core/TrendingCore;->feed(Ljava/lang/String;Lapp/karmugil/trending/logic/Mode;IJLapp/karmugil/trending/core/FeedOptions;)Lapp/karmugil/trending/logic/Feed;
+HSPLapp/karmugil/trending/core/TrendingCore;->window(JI)Lapp/karmugil/trending/logic/BucketWindow;
+Lapp/karmugil/trending/core/TrendingCore;
+Lapp/karmugil/trending/core/FeedOptions;
+
+# --- Feed / catalog / story models ---
+Lapp/karmugil/trending/logic/Feed;
+Lapp/karmugil/trending/logic/FeedId;
+Lapp/karmugil/trending/logic/FeedCatalog;
+Lapp/karmugil/trending/logic/Story;
+Lapp/karmugil/trending/logic/Slots;
+Lapp/karmugil/trending/logic/Source;
+Lapp/karmugil/trending/logic/Mode;
+Lapp/karmugil/trending/logic/Filter;
+Lapp/karmugil/trending/logic/GitHubMergeKt;
+Lapp/karmugil/trending/logic/MuteKt;
+Lapp/karmugil/trending/logic/GrowthKt;
+Lapp/karmugil/trending/logic/DotChartMathKt;
+Lapp/karmugil/trending/logic/MoversOverTimeKt;
+
+# --- Compose UI: shell, feed, cards, charts, dots ---
+HSPLapp/karmugil/trending/ui/TrendingThemeKt;->TrendingTheme(Lapp/karmugil/trending/data/Settings;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
+Lapp/karmugil/trending/ui/AppNavShellKt;
+Lapp/karmugil/trending/ui/TrendingScreenKt;
+Lapp/karmugil/trending/ui/TrendingActions;
+Lapp/karmugil/trending/ui/feed/StoryCardKt;
+Lapp/karmugil/trending/ui/feed/FeedStatesKt;
+Lapp/karmugil/trending/ui/GrowthSparkChartKt;
+Lapp/karmugil/trending/ui/MoversChartKt;
+Lapp/karmugil/trending/ui/DotProgressKt;
+Lapp/karmugil/trending/ui/DotSkeletonKt;
+Lapp/karmugil/trending/ui/DotLandscapeKt;
+Lapp/karmugil/trending/ui/ThemeKt;
+
+# --- Background alerts / widget (post-startup) ---
+PLapp/karmugil/trending/notify/WatchWorker;->doWork(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+PLapp/karmugil/trending/notify/WatchScheduler;->apply(Landroid/content/Context;Lapp/karmugil/trending/data/Settings;)V
+PLapp/karmugil/trending/notify/AlertCenter;->check(Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+PLapp/karmugil/trending/widget/BreakoutWidgetProvider;->refreshAll(Landroid/content/Context;)V
+Lapp/karmugil/trending/notify/WatchWorker;
+Lapp/karmugil/trending/notify/WatchScheduler;
+Lapp/karmugil/trending/notify/AlertCenter;
+Lapp/karmugil/trending/widget/BreakoutWidgetProvider;

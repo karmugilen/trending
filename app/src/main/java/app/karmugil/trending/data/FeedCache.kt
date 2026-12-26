@@ -12,6 +12,10 @@ import java.io.File
  *
  * Score history lives in [SnapshotStore] (SQLite). The older
  * `metric_history.json` is imported once then removed.
+ *
+ * History restore and save share one lock. Saves are refused until this
+ * process has restored successfully, so an early onStop or refresh cannot
+ * export a nearly empty Rust map and wipe two weeks of SQLite samples.
  */
 class FeedCache(context: Context) {
     private val appContext = context.applicationContext
@@ -35,32 +39,72 @@ class FeedCache(context: Context) {
     /**
      * Restore score-over-time samples so Rising velocity and growth charts
      * keep improving across launches and worker runs.
+     *
+     * Merges disk history with any samples already ingested into Rust in this
+     * process, then imports once. Concurrent [saveHistory] waits on the same lock.
+     * Sets the restored flag only when live export and (if needed) import succeed;
+     * an empty table on first run counts as success.
      */
     fun restoreHistory() {
-        migrateLegacyHistoryJson()
-        try {
-            val json = snapshots.exportHistoryJson()
-            if (json.isNotBlank() && json != "{}") {
-                TrendingCore.importHistory(json)
+        if (historyRestored) return
+        synchronized(historyLock) {
+            if (historyRestored) return
+            migrateLegacyHistoryJson()
+            try {
+                // Must throw on DB failure — never treat an error as an empty map.
+                val disk = snapshots.exportHistoryJson()
+                val live = try {
+                    TrendingCore.exportHistory()
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not export live history during restore", e)
+                    // Failed restore: do not import disk alone (would replace newer samples).
+                    return
+                }
+                val merged = HistoryMerge.mergeJson(disk, live)
+                if (merged.isNotBlank() && merged != "{}") {
+                    val ok = try {
+                        TrendingCore.importHistory(merged)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "importHistory threw during restore", e)
+                        false
+                    }
+                    if (!HistoryMerge.restoreSucceeded(liveExportFailed = false, importFailed = !ok)) {
+                        Log.w(TAG, "importHistory returned false; leaving history unrestored")
+                        return
+                    }
+                }
+                historyRestored = true
+            } catch (e: Exception) {
+                Log.w(TAG, "could not restore snapshot history", e)
+                // Leave historyRestored false so saveHistory cannot wipe SQLite.
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "could not restore snapshot history", e)
         }
     }
 
     /**
      * Persist Rust's in-memory metric history into SQLite and prune old rows.
-     * Call after a successful ingest (UI refresh or [WatchWorker]).
+     * No-ops until [restoreHistory] has succeeded in this process.
+     * Throttled so a multi-source refresh does not re-export the full map
+     * across JNI for every slot; pass [force] on process stop.
      */
-    fun saveHistory() {
-        try {
-            val json = TrendingCore.exportHistory()
-            if (json.isBlank() || json == "{}") return
-            snapshots.replaceFromHistoryJson(json)
-        } catch (e: Exception) {
-            Log.w(TAG, "could not save snapshot history", e)
+    fun saveHistory(force: Boolean = false) {
+        synchronized(historyLock) {
+            if (!HistoryMerge.canSave(historyRestored)) return
+            val now = System.currentTimeMillis()
+            if (!force && now - lastHistorySaveMs < HISTORY_SAVE_MIN_MS) return
+            try {
+                val json = TrendingCore.exportHistory()
+                if (json.isBlank() || json == "{}") return
+                snapshots.replaceFromHistoryJson(json)
+                lastHistorySaveMs = now
+            } catch (e: Exception) {
+                Log.w(TAG, "could not save snapshot history", e)
+            }
         }
     }
+
+    /** Test / diagnostics: whether a successful restore has finished. */
+    fun hasRestoredHistory(): Boolean = historyRestored
 
     /** One-shot move from the old cache JSON into SQLite. */
     private fun migrateLegacyHistoryJson() {
@@ -68,12 +112,16 @@ class FeedCache(context: Context) {
         try {
             val text = historyFile.readText()
             if (text.isNotBlank() && text != "{}") {
-                // Seed Rust first so coalesce/merge with any in-memory samples works,
-                // then write the combined map to SQLite via saveHistory later — or now.
-                TrendingCore.importHistory(text)
-                val merged = TrendingCore.exportHistory()
+                val live = try {
+                    TrendingCore.exportHistory()
+                } catch (_: Exception) {
+                    "{}"
+                }
+                val merged = HistoryMerge.mergeJson(text, live)
                 if (merged.isNotBlank() && merged != "{}") {
-                    snapshots.replaceFromHistoryJson(merged)
+                    if (TrendingCore.importHistory(merged)) {
+                        snapshots.replaceFromHistoryJson(merged)
+                    }
                 }
             }
             historyFile.delete()
@@ -122,7 +170,24 @@ class FeedCache(context: Context) {
 
     private fun fileFor(slot: String) = File(dir, slot.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
 
-    private companion object {
-        const val TAG = "FeedCache"
+    companion object {
+        private const val TAG = "FeedCache"
+        /**
+         * Set only after a successful [restoreHistory] in this process.
+         * [saveHistory] refuses to write until this is true.
+         */
+        @Volatile internal var historyRestored: Boolean = false
+            private set
+        private val historyLock = Any()
+        @Volatile private var lastHistorySaveMs: Long = 0L
+        private const val HISTORY_SAVE_MIN_MS = 15_000L
+
+        /** Unit tests reset process-wide restore state between cases. */
+        internal fun resetHistoryStateForTests() {
+            synchronized(historyLock) {
+                historyRestored = false
+                lastHistorySaveMs = 0L
+            }
+        }
     }
 }

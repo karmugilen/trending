@@ -23,16 +23,24 @@ private const val GITHUB_SEARCH = "https://api.github.com/search"
 
 /**
  * One shared HTTP client for the screen and the background worker, so they
- * share connections. URLs come from TrendingCore.hnUrl / ghUrl.
+ * share connections and the OkHttp disk cache (ETag / Last-Modified).
+ * Concurrent callers of the same URL share one in-flight request; cancelling
+ * one waiter does not cancel the others.
  */
 class FeedClient private constructor(private val http: OkHttpClient) {
 
+    private val inFlight = InFlightRequests<String>()
+
     /** GET [url]. Retries network errors and 5xx twice with backoff; never retries 4xx. */
     suspend fun fetch(url: String): String = withContext(Dispatchers.IO) {
+        inFlight.run(url) { fetchWithRetry(url) }
+    }
+
+    private suspend fun fetchWithRetry(url: String): String {
         var attempt = 0
         while (true) {
             try {
-                return@withContext get(url)
+                return get(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
@@ -58,6 +66,8 @@ class FeedClient private constructor(private val http: OkHttpClient) {
                 builder.header("Accept", "application/vnd.github+json")
                 builder.header("X-GitHub-Api-Version", "2022-11-28")
             }
+            // OkHttp's 15 MB disk cache sends If-None-Match / If-Modified-Since
+            // when a prior response was cacheable. Servers that send no-store stay uncached.
             val call = http.newCall(builder.build())
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -102,6 +112,14 @@ class FeedClient private constructor(private val http: OkHttpClient) {
         }
         return null
     }
+
+    /** OkHttp disk cache is the HTTP cache; nothing else to drop here. */
+    fun trimMemory() {
+        // Intentionally empty: conditional bodies are not kept in memory.
+    }
+
+    /** True when this client was built with a disk cache directory. */
+    fun hasDiskCache(): Boolean = http.cache != null
 
     companion object {
         private const val USER_AGENT = "trending-app/1.2"

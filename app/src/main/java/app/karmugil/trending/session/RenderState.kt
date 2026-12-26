@@ -1,0 +1,148 @@
+package app.karmugil.trending.session
+
+import app.karmugil.trending.TrendingUi
+import app.karmugil.trending.data.Settings
+import app.karmugil.trending.data.WorldFeed
+import app.karmugil.trending.logic.BucketWindow
+import app.karmugil.trending.logic.Feed
+import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
+import app.karmugil.trending.logic.MergedRepoMeta
+import app.karmugil.trending.logic.Mode
+import app.karmugil.trending.logic.SpikesView
+import app.karmugil.trending.logic.SpikesWordTrend
+
+/**
+ * Snapshot of every ui/settings field that affects ranking. If any of these
+ * change while a background rank runs, the result is discarded and re-run.
+ */
+data class RankInputs(
+    val feedId: FeedId,
+    val mode: Mode,
+    val hours: Int,
+    val seen: List<String>,
+    val query: String,
+    val limit: Int,
+    val filter: Filter,
+    val topic: String,
+    val lang: String,
+    val spikesView: SpikesView,
+    val spikesCreatedWithin: Int,
+    val ghSource: GitHubSourceFilter,
+    val ghSort: GitHubSort,
+    val hideSpam: Boolean,
+    val interests: List<String>,
+    val sensitivity: Int,
+    val muted: List<String>,
+    val showTrending: Boolean,
+    val showTrendshift: Boolean,
+    val showNew: Boolean,
+)
+
+/** How to patch [TrendingUi.trouble]: keep the latest value, or set explicitly (including null). */
+sealed class TroublePatch {
+    data object Keep : TroublePatch()
+    data class Set(val value: String?) : TroublePatch()
+}
+
+/** Fields produced by ranking/merging — applied onto the latest [TrendingUi]. */
+data class RankDerived(
+    val nowSec: Long,
+    val window: BucketWindow,
+    /** Null keeps [TrendingUi.loading] from the latest state at apply time. */
+    val loading: Boolean? = null,
+    val trouble: TroublePatch = TroublePatch.Keep,
+    /** Null keeps [TrendingUi.olderLoading] from the latest state at apply time. */
+    val olderLoading: Boolean? = null,
+    val feed: Feed?,
+    val worldFeed: WorldFeed?,
+    val ghRepoMeta: Map<String, MergedRepoMeta>,
+    val ghPartialNote: String?,
+    /** When true, clear [TrendingUi.ghPendingUpdate] (HN / World paths). */
+    val clearGhPending: Boolean,
+    val sinceLastLookCount: Int,
+    val spikesWordTrends: List<SpikesWordTrend>,
+    val normalizedHours: Int? = null,
+    val effectiveGhSource: GitHubSourceFilter? = null,
+)
+
+fun captureRankInputs(ui: TrendingUi, s: Settings): RankInputs = RankInputs(
+    feedId = ui.feedId,
+    mode = ui.mode,
+    hours = ui.hours,
+    seen = ui.seen,
+    query = ui.query,
+    limit = ui.limit,
+    filter = ui.filter,
+    topic = ui.topic,
+    lang = ui.lang,
+    spikesView = ui.spikesView,
+    spikesCreatedWithin = ui.spikesCreatedWithin,
+    ghSource = ui.ghSource,
+    ghSort = ui.ghSort,
+    hideSpam = s.hideSpam,
+    interests = s.interests,
+    sensitivity = s.sensitivity,
+    muted = s.muted,
+    showTrending = s.showTrending,
+    showTrendshift = s.showTrendshift,
+    showNew = s.showNew,
+)
+
+/**
+ * Merge ranked output into [latest] without clobbering user-driven fields
+ * (tab, sort, search, read marks, stack advisory, pending update flag).
+ * Loading / trouble / olderLoading use keep-or-set so a bare [FeedSession.render]
+ * cannot revive a spinner that [FeedSession] already cleared.
+ */
+fun applyRankDerived(latest: TrendingUi, derived: RankDerived): TrendingUi {
+    var next = latest.copy(
+        nowSec = derived.nowSec,
+        window = derived.window,
+        feed = derived.feed,
+        worldFeed = derived.worldFeed,
+        ghRepoMeta = derived.ghRepoMeta,
+        ghPartialNote = derived.ghPartialNote,
+        sinceLastLookCount = derived.sinceLastLookCount,
+        spikesWordTrends = derived.spikesWordTrends,
+    )
+    if (derived.loading != null) {
+        next = next.copy(loading = derived.loading)
+    }
+    if (derived.olderLoading != null) {
+        next = next.copy(olderLoading = derived.olderLoading)
+    }
+    when (val patch = derived.trouble) {
+        TroublePatch.Keep -> Unit
+        is TroublePatch.Set -> next = next.copy(trouble = patch.value)
+    }
+    if (derived.clearGhPending) {
+        next = next.copy(ghPendingUpdate = false)
+    }
+    if (derived.normalizedHours != null) {
+        next = next.copy(hours = derived.normalizedHours)
+    }
+    if (derived.effectiveGhSource != null) {
+        next = next.copy(ghSource = derived.effectiveGhSource)
+    }
+    return next
+}
+
+/** Immediate status flags written by renderNow before ranking starts. */
+fun applyStatusFlags(
+    latest: TrendingUi,
+    loading: Boolean?,
+    trouble: TroublePatch,
+    older: Boolean?,
+): TrendingUi {
+    var next = latest
+    if (loading != null) next = next.copy(loading = loading)
+    if (older != null) next = next.copy(olderLoading = older)
+    when (trouble) {
+        TroublePatch.Keep -> Unit
+        is TroublePatch.Set -> next = next.copy(trouble = trouble.value)
+    }
+    return next
+}

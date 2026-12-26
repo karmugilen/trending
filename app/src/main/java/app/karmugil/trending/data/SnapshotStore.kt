@@ -29,10 +29,13 @@ class SnapshotStore private constructor(context: Context) :
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_snapshots_t ON $TABLE(t)")
+        // PRIMARY KEY (id, t) already covers batched id lookups; keep t index for prune.
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 is the first schema.
+        if (oldVersion < 2) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_snapshots_t ON $TABLE(t)")
+        }
     }
 
     /**
@@ -90,12 +93,27 @@ class SnapshotStore private constructor(context: Context) :
             }
         }
         if (batch.isEmpty()) return
+        // Keep the newest samples per id so JNI export/import stays bounded.
+        val capped = LinkedHashMap<String, ArrayList<Sample>>()
+        for (s in batch) {
+            val list = capped.getOrPut(s.id) { ArrayList() }
+            list.add(s)
+        }
+        val trimmed = ArrayList<Sample>(batch.size.coerceAtMost(capped.size * MAX_SAMPLES_PER_ID))
+        for ((_, list) in capped) {
+            if (list.size > MAX_SAMPLES_PER_ID) {
+                list.sortBy { it.t }
+                trimmed.addAll(list.subList(list.size - MAX_SAMPLES_PER_ID, list.size))
+            } else {
+                trimmed.addAll(list)
+            }
+        }
         val db = writableDatabase
         db.beginTransaction()
         try {
             // Full sync from core: drop then insert so deletions/prunes stick.
             db.delete(TABLE, null, null)
-            for (s in batch) {
+            for (s in trimmed) {
                 insert(db, s)
             }
             prune(db, nowSec)
@@ -105,28 +123,38 @@ class SnapshotStore private constructor(context: Context) :
         }
     }
 
-    /** JSON map `{ id: [{t,score,extra}, ...] }` for [TrendingCore.importHistory]. */
+    /**
+     * JSON map `{ id: [{t,score,extra}, ...] }` for [TrendingCore.importHistory].
+     * Returns "{}" only when the table is empty. Database errors propagate —
+     * callers must not treat a failure as an empty history.
+     */
     fun exportHistoryJson(): String {
         val db = readableDatabase
         val byId = LinkedHashMap<String, JSONArray>()
-        db.rawQuery(
-            "SELECT id, t, score, extra FROM $TABLE ORDER BY id ASC, t ASC",
-            null,
-        ).use { c ->
-            val iId = c.getColumnIndexOrThrow("id")
-            val iT = c.getColumnIndexOrThrow("t")
-            val iScore = c.getColumnIndexOrThrow("score")
-            val iExtra = c.getColumnIndexOrThrow("extra")
-            while (c.moveToNext()) {
-                val id = c.getString(iId)
-                val arr = byId.getOrPut(id) { JSONArray() }
-                arr.put(
-                    JSONObject()
-                        .put("t", c.getLong(iT))
-                        .put("score", c.getDouble(iScore))
-                        .put("extra", c.getDouble(iExtra)),
-                )
+        try {
+            db.rawQuery(
+                "SELECT id, t, score, extra FROM $TABLE ORDER BY id ASC, t ASC",
+                null,
+            ).use { c ->
+                val iId = c.getColumnIndexOrThrow("id")
+                val iT = c.getColumnIndexOrThrow("t")
+                val iScore = c.getColumnIndexOrThrow("score")
+                val iExtra = c.getColumnIndexOrThrow("extra")
+                while (c.moveToNext()) {
+                    val id = c.getString(iId)
+                    val arr = byId.getOrPut(id) { JSONArray() }
+                    arr.put(
+                        JSONObject()
+                            .put("t", c.getLong(iT))
+                            .put("score", c.getDouble(iScore))
+                            .put("extra", c.getDouble(iExtra)),
+                    )
+                }
             }
+        } catch (e: Exception) {
+            // Never convert a DB failure into "{}" — that would look like a
+            // successful empty restore and let saveHistory wipe real rows.
+            throw e
         }
         if (byId.isEmpty()) return "{}"
         val root = JSONObject()
@@ -262,10 +290,12 @@ class SnapshotStore private constructor(context: Context) :
     companion object {
         private const val TAG = "SnapshotStore"
         private const val DB_NAME = "score_snapshots.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE = "snapshots"
         /** Keep about two weeks of samples (IDEA Phase 1). */
         const val KEEP_DAYS = 14
+        /** Cap chart history per story so export/import JSON stays small. */
+        const val MAX_SAMPLES_PER_ID = 96
         /** Match Rust [store::record_history] coalesce window. */
         private const val COALESCE_SECS = 180L
 

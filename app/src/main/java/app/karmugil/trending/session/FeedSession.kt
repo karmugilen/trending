@@ -49,10 +49,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,22 +79,31 @@ class FeedSession(
     private val sinceLastLookSec: Long = settings.value.lastFeedVisitSec,
     private val onAfterSlotDownload: (slot: String) -> Unit = {},
     private val onCheckStackAdvisory: () -> Unit = {},
+    private val isBatteryLow: () -> Boolean = { false },
 ) {
     private var generation = 0
     private var loadJob: Job? = null
     private var loadingSlot: String? = null
     private var tickJob: Job? = null
     private var prefetchJob: Job? = null
-    private val threads = HashMap<String, Pair<Long, List<Story>>>()
+    private var warmJob: Job? = null
+    private var renderJob: Job? = null
+    private val renderSeq = AtomicInteger(0)
+    private val renderMutex = Mutex()
+    private val threads = object : LinkedHashMap<String, Pair<Long, List<Story>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<Story>>>?): Boolean =
+            size > THREADS_MAX
+    }
     @Volatile private var rawWorldFeed: WorldFeed? = null
     private val rawTrendshiftFeeds = ConcurrentHashMap<Int, Feed>()
     private val ghFailedSources = ConcurrentHashMap.newKeySet<GitHubSourceTag>()
     @Volatile private var listScrolledDown: Boolean = false
+    @Volatile private var firstFrameDone: Boolean = false
 
     /** Last HN Spikes Words order (lowercase), used to show rank up/down between refreshes. */
     private var lastSpikesWordOrder: List<String> = emptyList()
 
-    private data class RenderInputs(
+    private data class SettingsBits(
         val hideSpam: Boolean,
         val interests: List<String>,
         val sensitivity: Int,
@@ -104,7 +117,7 @@ class FeedSession(
         scope.launch {
             settings.flow
                 .map {
-                    RenderInputs(
+                    SettingsBits(
                         hideSpam = it.hideSpam,
                         interests = it.interests,
                         sensitivity = it.sensitivity,
@@ -140,26 +153,27 @@ class FeedSession(
                 .collect { ensureVisibleTab() }
         }
         scope.launch {
+            // Phase 1: restore only the visible tab so the first frame can paint from cache.
             withContext(Dispatchers.IO) {
-                cache.prune(Slots.ALL_UI)
-                cache.restoreHistory()
                 when (ui.value.feedId.refresh) {
                     FeedRefresh.WORLD -> restoreWorldCache()
                     FeedRefresh.GITHUB -> restoreGitHubCache(ui.value.hours)
                     FeedRefresh.HN -> cache.restore(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
                 }
             }
-            render(loading = needsNetwork(FRESH_SEC))
+            renderNow(loading = needsNetwork(FRESH_SEC), trouble = null, older = false)
+            firstFrameDone = true
+            // Let Compose draw cached stories before history, alerts, network, or other tabs.
+            yield()
+            delay(1)
+
             withContext(Dispatchers.IO) {
-                val tsSlots = TrendshiftFeedClient.allCacheSlots().toSet()
-                Slots.ALL_UI.filter { it != Slots.WORLD && it !in tsSlots }
-                    .forEach { cache.restore(it) }
-                if (ui.value.feedId.refresh != FeedRefresh.WORLD) restoreWorldCache()
-                for (h in Slots.OFFICIAL_WINDOWS) restoreTrendshiftCache(h)
+                cache.restoreHistory()
+                cache.prune(Slots.ALL_UI)
             }
-            render()
             onCheckStackAdvisory()
             if (needsNetwork(FRESH_SEC)) refresh(force = false) else prefetch()
+            scheduleWarmHiddenTabs()
         }
     }
 
@@ -191,13 +205,31 @@ class FeedSession(
                 tick()
             }
         }
-        if (needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false)
+        // Network waits for the cached first frame from bootstrap.
+        if (firstFrameDone && needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false)
     }
 
     fun onStop() {
         tickJob?.cancel()
         tickJob = null
         prefetchJob?.cancel()
+        warmJob?.cancel()
+        scope.launch(Dispatchers.IO) {
+            cache.saveHistory(force = true)
+        }
+    }
+
+    /** Drop discussion and HTTP conditional caches under memory pressure. */
+    fun trimMemory() {
+        synchronized(threads) { threads.clear() }
+        client.trimMemory()
+        // Keep the on-screen period; drop other Trendshift windows.
+        val keepHours = TrendshiftPeriod.normalizeHours(ui.value.hours)
+        val stale = rawTrendshiftFeeds.keys.filter { it != keepHours }
+        stale.forEach { rawTrendshiftFeeds.remove(it) }
+        if (ui.value.feedId.refresh != FeedRefresh.WORLD) {
+            rawWorldFeed = null
+        }
     }
 
     fun ensureVisibleTab(s: Settings = settings.value) {
@@ -215,7 +247,7 @@ class FeedSession(
         val nextSource = effectiveGitHubSource(cur.ghSource, s)
         if (nextSource != cur.ghSource) {
             settings.update { it.copy(ghSource = nextSource) }
-            ui.value = cur.copy(ghSource = nextSource)
+            ui.update { it.copy(ghSource = nextSource) }
         }
     }
 
@@ -261,24 +293,26 @@ class FeedSession(
             it.withFeedId(feedId, hours = hours, mode = mode)
                 .copy(ghSource = ghSource, ghSort = ghSort)
         }
-        ui.value = cur.copy(
-            feedId = feedId,
-            hours = hours,
-            mode = mode,
-            filter = filter,
-            topic = topic,
-            lang = lang,
-            spikesView = spikesView,
-            spikesCreatedWithin = spikesCreatedWithin,
-            ghSource = ghSource,
-            ghSort = ghSort,
-            ghPendingUpdate = false,
-            ghPartialNote = null,
-            trouble = null,
-            olderLoading = false,
-            limit = PAGE,
-            query = if (isWorld) "" else cur.query,
-        )
+        ui.update {
+            it.copy(
+                feedId = feedId,
+                hours = hours,
+                mode = mode,
+                filter = filter,
+                topic = topic,
+                lang = lang,
+                spikesView = spikesView,
+                spikesCreatedWithin = spikesCreatedWithin,
+                ghSource = ghSource,
+                ghSort = ghSort,
+                ghPendingUpdate = false,
+                ghPartialNote = null,
+                trouble = null,
+                olderLoading = false,
+                limit = PAGE,
+                query = if (isWorld) "" else it.query,
+            )
+        }
         switched()
     }
 
@@ -287,18 +321,20 @@ class FeedSession(
         if (!cur.feedId.isHn || mode == cur.mode) return
         if (mode != Mode.SPIKES) lastSpikesWordOrder = emptyList()
         settings.update { it.copy(mode = mode) }
-        ui.value = cur.copy(
-            mode = mode,
-            spikesView = if (mode == Mode.SPIKES) cur.spikesView else SpikesView.STORIES,
-            limit = PAGE,
-        )
+        ui.update {
+            it.copy(
+                mode = mode,
+                spikesView = if (mode == Mode.SPIKES) it.spikesView else SpikesView.STORIES,
+                limit = PAGE,
+            )
+        }
         rememberCurrentTab()
         render()
     }
 
     fun selectSpikesView(view: SpikesView) {
         if (!ui.value.spikes || view == ui.value.spikesView) return
-        ui.value = ui.value.copy(spikesView = view)
+        ui.update { it.copy(spikesView = view) }
         rememberCurrentTab()
     }
 
@@ -307,17 +343,19 @@ class FeedSession(
         val next = Slots.spikesCreatedWithin(hours)
         if (next == ui.value.spikesCreatedWithin) return
         lastSpikesWordOrder = emptyList()
-        ui.value = ui.value.copy(
-            spikesCreatedWithin = next,
-            limit = PAGE,
-        )
+        ui.update {
+            it.copy(
+                spikesCreatedWithin = next,
+                limit = PAGE,
+            )
+        }
         rememberCurrentTab()
         render()
     }
 
     fun pickSpikesWord(word: String) {
         if (!ui.value.spikes || word.isEmpty()) return
-        ui.value = ui.value.copy(topic = word, spikesView = SpikesView.STORIES, limit = PAGE)
+        ui.update { it.copy(topic = word, spikesView = SpikesView.STORIES, limit = PAGE) }
         rememberCurrentTab()
         render()
     }
@@ -333,14 +371,16 @@ class FeedSession(
         if (next == cur.hours) return
         ghFailedSources.clear()
         settings.update { it.copy(hours = next) }
-        ui.value = cur.copy(
-            hours = next,
-            trouble = null,
-            olderLoading = false,
-            ghPendingUpdate = false,
-            ghPartialNote = null,
-            limit = PAGE,
-        )
+        ui.update {
+            it.copy(
+                hours = next,
+                trouble = null,
+                olderLoading = false,
+                ghPendingUpdate = false,
+                ghPartialNote = null,
+                limit = PAGE,
+            )
+        }
         rememberCurrentTab()
         switched()
     }
@@ -351,7 +391,7 @@ class FeedSession(
         val next = effectiveGitHubSource(source, settings.value)
         if (next == cur.ghSource) return
         settings.update { it.copy(ghSource = next) }
-        ui.value = cur.copy(ghSource = next, ghPendingUpdate = false, limit = PAGE)
+        ui.update { it.copy(ghSource = next, ghPendingUpdate = false, limit = PAGE) }
         rememberCurrentTab()
         render()
         if (needsNetwork(FRESH_SEC)) refresh(force = false)
@@ -361,7 +401,7 @@ class FeedSession(
         val cur = ui.value
         if (!cur.feedId.isGithub || sort == cur.ghSort) return
         settings.update { it.copy(ghSort = sort) }
-        ui.value = cur.copy(ghSort = sort, ghPendingUpdate = false, limit = PAGE)
+        ui.update { it.copy(ghSort = sort, ghPendingUpdate = false, limit = PAGE) }
         rememberCurrentTab()
         render()
     }
@@ -376,13 +416,13 @@ class FeedSession(
 
     fun applyPendingGitHubUpdate() {
         if (!ui.value.ghPendingUpdate) return
-        ui.value = ui.value.copy(ghPendingUpdate = false)
+        ui.update { it.copy(ghPendingUpdate = false) }
         render()
     }
 
     fun setQuery(query: String) {
         if (query == ui.value.query) return
-        ui.value = ui.value.copy(query = query, limit = PAGE)
+        ui.update { it.copy(query = query, limit = PAGE) }
         render()
     }
 
@@ -390,19 +430,19 @@ class FeedSession(
         val cur = ui.value
         val normalized = TabMemoryStore.normalizeTabFilter(cur.feedId.isGithub, filter)
         if (normalized == cur.filter) return
-        ui.value = cur.copy(filter = normalized, limit = PAGE)
+        ui.update { it.copy(filter = normalized, limit = PAGE) }
         rememberCurrentTab()
         render()
     }
 
     fun toggleTopic(word: String) {
-        ui.value = ui.value.copy(topic = if (ui.value.topic == word) "" else word, limit = PAGE)
+        ui.update { it.copy(topic = if (it.topic == word) "" else word, limit = PAGE) }
         rememberCurrentTab()
         render()
     }
 
     fun toggleLang(name: String) {
-        ui.value = ui.value.copy(lang = if (ui.value.lang == name) "" else name, limit = PAGE)
+        ui.update { it.copy(lang = if (it.lang == name) "" else name, limit = PAGE) }
         rememberCurrentTab()
         render()
     }
@@ -414,68 +454,153 @@ class FeedSession(
         if (cur.feedId.isGithub) {
             settings.update { it.copy(ghSource = resetGhSource, ghSort = resetGhSort) }
         }
-        ui.value = cur.copy(
-            filter = Filter.ALL,
-            topic = "",
-            lang = "",
-            ghSource = resetGhSource,
-            ghSort = resetGhSort,
-            limit = PAGE,
-        )
+        ui.update {
+            it.copy(
+                filter = Filter.ALL,
+                topic = "",
+                lang = "",
+                ghSource = resetGhSource,
+                ghSort = resetGhSort,
+                limit = PAGE,
+            )
+        }
         rememberCurrentTab()
         render()
     }
 
     suspend fun discussions(story: Story): List<Story> {
         val now = nowSec()
-        threads[story.id]?.let { (at, list) -> if (now - at < THREADS_TTL_SEC) return list }
+        synchronized(threads) {
+            threads[story.id]?.let { (at, list) -> if (now - at < THREADS_TTL_SEC) return list }
+        }
         val list = withContext(Dispatchers.IO) {
             val body = client.fetch(TrendingCore.discussUrl(story.url))
             TrendingCore.discussions(body, story.id)
         }
-        threads[story.id] = now to list
+        synchronized(threads) { threads[story.id] = now to list }
         return list
     }
 
     fun showMore() {
-        ui.value = ui.value.copy(limit = ui.value.limit + PAGE)
+        ui.update { it.copy(limit = it.limit + PAGE) }
         render()
     }
 
     /** Apply a new seen list and re-render unread counts / filters. */
     fun applySeen(next: List<String>) {
         settings.update { it.copy(seen = next) }
-        ui.value = ui.value.copy(seen = next)
+        ui.update { it.copy(seen = next) }
         render()
     }
 
     fun refresh() = refresh(force = true)
 
-    fun render(
-        loading: Boolean = ui.value.loading,
-        trouble: String? = ui.value.trouble,
-        older: Boolean = ui.value.olderLoading,
+    /**
+     * Schedule a ranked/merged snapshot on [Dispatchers.Default].
+     * Keeps the latest loading / trouble / olderLoading at apply time so a
+     * user tap cannot revive a spinner that [renderNow] already cleared.
+     */
+    fun render() {
+        val seq = renderSeq.incrementAndGet()
+        renderJob?.cancel()
+        renderJob = scope.launch(Dispatchers.Default) {
+            if (seq != renderSeq.get()) return@launch
+            renderLocked(
+                loading = null,
+                trouble = TroublePatch.Keep,
+                older = null,
+                seq = seq,
+            )
+        }
+    }
+
+    /** Rank only; leave status flags alone (prefetch / quiet refresh). */
+    private suspend fun renderNow() {
+        val seq = renderSeq.incrementAndGet()
+        withContext(Dispatchers.Default) {
+            renderLocked(
+                loading = null,
+                trouble = TroublePatch.Keep,
+                older = null,
+                seq = seq,
+            )
+        }
+    }
+
+    /**
+     * Write [loading] / [trouble] / [older] immediately, then rank.
+     * Explicit status wins over a concurrent bare [render].
+     */
+    private suspend fun renderNow(loading: Boolean, trouble: String?, older: Boolean) {
+        val seq = renderSeq.incrementAndGet()
+        val patch = TroublePatch.Set(trouble)
+        ui.update { applyStatusFlags(it, loading, patch, older) }
+        withContext(Dispatchers.Default) {
+            renderLocked(
+                loading = loading,
+                trouble = patch,
+                older = older,
+                seq = seq,
+            )
+        }
+    }
+
+    private suspend fun renderLocked(
+        loading: Boolean?,
+        trouble: TroublePatch,
+        older: Boolean?,
+        seq: Int,
     ) {
-        val cur = ui.value
+        renderMutex.withLock {
+            while (seq == renderSeq.get()) {
+                val cur = ui.value
+                val s = settings.value
+                val inputs = captureRankInputs(cur, s)
+                val derived = buildDerived(cur, s, loading, trouble, older)
+                var discarded = false
+                ui.update { latest ->
+                    if (seq != renderSeq.get()) {
+                        discarded = true
+                        latest
+                    } else if (captureRankInputs(latest, settings.value) != inputs) {
+                        discarded = true
+                        latest
+                    } else {
+                        applyRankDerived(latest, derived)
+                    }
+                }
+                if (!discarded) return
+                // Inputs moved under us — rank again against the latest state.
+            }
+        }
+    }
+
+    private fun buildDerived(
+        cur: TrendingUi,
+        s: Settings,
+        loading: Boolean?,
+        trouble: TroublePatch,
+        older: Boolean?,
+    ): RankDerived {
         val now = nowSec()
-        val s = settings.value
         val muted = s.muted
         val seenSet = cur.seen.toHashSet()
 
-        when (cur.feedId.refresh) {
+        return when (cur.feedId.refresh) {
             FeedRefresh.WORLD -> {
                 val worldFeed = rawWorldFeed?.let { filterWorldFeed(it, muted) }
                     ?: cur.worldFeed?.let { filterWorldFeed(it, muted) }
-                ui.value = cur.copy(
+                RankDerived(
                     nowSec = now,
                     window = TrendingCore.window(now, cur.hours),
                     loading = loading,
                     trouble = trouble,
                     olderLoading = older,
+                    feed = cur.feed,
                     worldFeed = worldFeed,
                     ghRepoMeta = emptyMap(),
                     ghPartialNote = null,
-                    ghPendingUpdate = false,
+                    clearGhPending = true,
                     sinceLastLookCount = 0,
                     spikesWordTrends = emptyList(),
                 )
@@ -534,19 +659,21 @@ class FeedSession(
                     periodSec = periodSec,
                     limit = cur.limit,
                 )
-                ui.value = cur.copy(
+                RankDerived(
                     nowSec = now,
-                    hours = periodHours,
-                    ghSource = sourceFilter,
                     window = TrendingCore.window(now, periodHours),
                     loading = loading,
                     trouble = trouble,
                     olderLoading = older,
                     feed = merged?.feed,
+                    worldFeed = cur.worldFeed,
                     ghRepoMeta = merged?.metaById.orEmpty(),
                     ghPartialNote = merged?.partialFailureNote,
+                    clearGhPending = false,
                     sinceLastLookCount = merged?.sinceLastLookCount ?: 0,
                     spikesWordTrends = emptyList(),
+                    normalizedHours = periodHours,
+                    effectiveGhSource = sourceFilter,
                 )
             }
 
@@ -615,16 +742,17 @@ class FeedSession(
                     lastSpikesWordOrder = emptyList()
                     emptyList()
                 }
-                ui.value = cur.copy(
+                RankDerived(
                     nowSec = now,
                     window = TrendingCore.window(now, cur.hours),
                     loading = loading,
                     trouble = trouble,
                     olderLoading = older,
                     feed = filtered,
+                    worldFeed = cur.worldFeed,
                     ghRepoMeta = emptyMap(),
                     ghPartialNote = null,
-                    ghPendingUpdate = false,
+                    clearGhPending = true,
                     sinceLastLookCount = sinceCount,
                     spikesWordTrends = wordTrends,
                 )
@@ -650,18 +778,18 @@ class FeedSession(
         val gen = ++generation
         loadingSlot = slot
         loadJob = scope.launch {
-            render(loading = true, trouble = null, older = false)
+            renderNow(loading = true, trouble = null, older = false)
             try {
                 downloadHn { gen == generation }
                 if (gen != generation) return@launch
-                render(loading = false, trouble = null, older = false)
+                renderNow(loading = false, trouble = null, older = false)
                 afterDownload(slot)
-                prefetch()
+                if (firstFrameDone) prefetch()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
-                render(loading = false, trouble = troubleFor(Source.HN, e), older = false)
+                renderNow(loading = false, trouble = troubleFor(Source.HN, e), older = false)
             }
         }
     }
@@ -692,7 +820,7 @@ class FeedSession(
         val needNew = wantNew && (force || slotNeedsNetwork(Source.GH, GH_NEW_REPOS_HOURS, FRESH_SEC, official = false))
 
         if (!needTrending && !needTrendshift && !needNew) {
-            render(loading = false, trouble = null, older = false)
+            scope.launch { renderNow(loading = false, trouble = null, older = false) }
             return
         }
 
@@ -701,7 +829,7 @@ class FeedSession(
         loadingSlot = slotTag
         if (force) {
             ghFailedSources.clear()
-            ui.value = ui.value.copy(ghPendingUpdate = false)
+            ui.update { it.copy(ghPendingUpdate = false) }
         } else {
             if (needTrending) ghFailedSources.remove(GitHubSourceTag.TRENDING)
             if (needTrendshift) ghFailedSources.remove(GitHubSourceTag.TRENDSHIFT)
@@ -709,7 +837,7 @@ class FeedSession(
         }
 
         loadJob = scope.launch {
-            render(loading = true, trouble = null, older = false)
+            renderNow(loading = true, trouble = null, older = false)
             val tasks = mutableListOf<suspend () -> Unit>()
             val errors = ConcurrentHashMap<GitHubSourceTag, String>()
 
@@ -775,9 +903,9 @@ class FeedSession(
                     val stillLoading = left > 0
                     val hasShown = !ui.value.feed?.shown.isNullOrEmpty()
                     if (!force && listScrolledDown && hasShown) {
-                        ui.value = ui.value.copy(loading = stillLoading, ghPendingUpdate = true)
+                        ui.update { it.copy(loading = stillLoading, ghPendingUpdate = true) }
                     } else {
-                        render(loading = stillLoading, trouble = null, older = false)
+                        renderNow(loading = stillLoading, trouble = null, older = false)
                     }
                 }
             }
@@ -788,12 +916,12 @@ class FeedSession(
             val allFailed = errors.size == tasks.size && !hasShown
             if (allFailed) {
                 val msg = errors.values.firstOrNull() ?: plainTroubleMessage("GitHub", null, null)
-                render(loading = false, trouble = msg, older = false)
+                renderNow(loading = false, trouble = msg, older = false)
             } else if (!force && listScrolledDown && hasShown && ui.value.ghPendingUpdate) {
-                ui.value = ui.value.copy(loading = false)
+                ui.update { it.copy(loading = false) }
             } else {
-                render(loading = false, trouble = null, older = false)
-                prefetch()
+                renderNow(loading = false, trouble = null, older = false)
+                if (firstFrameDone) prefetch()
             }
         }
     }
@@ -802,14 +930,14 @@ class FeedSession(
         if (!force && loadJob?.isActive == true && loadingSlot == Slots.WORLD) return
         val cached = rawWorldFeed ?: ui.value.worldFeed
         if (!force && cached != null && nowSec() - cached.fetched <= FRESH_SEC) {
-            render(loading = false, trouble = null, older = false)
+            scope.launch { renderNow(loading = false, trouble = null, older = false) }
             return
         }
         loadJob?.cancel()
         val gen = ++generation
         loadingSlot = Slots.WORLD
         loadJob = scope.launch {
-            render(loading = true, trouble = null, older = false)
+            renderNow(loading = true, trouble = null, older = false)
             try {
                 val now = nowSec()
                 val raw = withContext(Dispatchers.IO) { WorldFeedClient.fetchRaw(client, now) }
@@ -820,14 +948,14 @@ class FeedSession(
                 }
                 if (gen != generation) return@launch
                 rawWorldFeed = feed
-                render(loading = false, trouble = null, older = false)
+                renderNow(loading = false, trouble = null, older = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
                 val status = e as? HttpStatusException
                 val msg = plainTroubleMessage("Wikipedia", status?.code, status?.retryAfterSec)
-                render(loading = false, trouble = msg, older = false)
+                renderNow(loading = false, trouble = msg, older = false)
             }
         }
     }
@@ -841,21 +969,102 @@ class FeedSession(
         }
         val busy = loadJob?.isActive == true && loadingSlot == activeSlot
         val stale = needsNetwork(FRESH_SEC)
-        render(loading = busy || stale, trouble = null, older = false)
-        if (stale) refresh(force = false)
+        // Restore only the tab the user just opened (not every other window).
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                when (ui.value.feedId.refresh) {
+                    FeedRefresh.WORLD -> restoreWorldCache()
+                    FeedRefresh.GITHUB -> restoreGitHubCache(ui.value.hours)
+                    FeedRefresh.HN -> cache.restore(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
+                }
+            }
+            renderNow(loading = busy || stale, trouble = null, older = false)
+            if (stale) refresh(force = false)
+            scheduleWarmHiddenTabs()
+        }
+    }
+
+    /**
+     * After the visible tab has been idle briefly, restore the other tab's
+     * disk cache (and refresh if stale) at low priority so the first switch
+     * feels instant. Skipped when the battery is low.
+     */
+    private fun scheduleWarmHiddenTabs() {
+        warmJob?.cancel()
+        warmJob = scope.launch {
+            delay(WARM_IDLE_MS)
+            if (!isActive || !firstFrameDone) return@launch
+            if (isBatteryLow()) return@launch
+            warmHiddenTabs()
+        }
+    }
+
+    private suspend fun warmHiddenTabs() {
+        val s = settings.value
+        val visible = ui.value.feedId
+        withContext(Dispatchers.IO) {
+            if (visible != FeedId.HN && s.showHn) {
+                cache.restore(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
+            }
+            if (visible != FeedId.GITHUB && (s.showTrending || s.showTrendshift || s.showNew)) {
+                val hours = TrendshiftPeriod.normalizeHours(
+                    tabMemory[FeedId.GITHUB.tabKey]?.hours ?: TrendshiftPeriod.DAILY.hours,
+                )
+                restoreGitHubCache(hours)
+            }
+            if (visible != FeedId.WORLD && s.showWorld) {
+                restoreWorldCache()
+            }
+        }
+        if (isBatteryLow()) return
+        // Quiet network warm-up for the hidden primary tab when its cache is stale.
+        try {
+            when {
+                visible != FeedId.HN && s.showHn &&
+                    slotNeedsNetwork(Source.HN, Slots.HN_FETCH_HOURS, PREFETCH_MAX_AGE_SEC) -> {
+                    downloadHn { false }
+                    afterDownload(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
+                }
+                visible != FeedId.GITHUB && s.showTrending -> {
+                    val hours = TrendshiftPeriod.normalizeHours(
+                        tabMemory[FeedId.GITHUB.tabKey]?.hours ?: TrendshiftPeriod.DAILY.hours,
+                    )
+                    if (slotNeedsNetwork(Source.GH, hours, PREFETCH_MAX_AGE_SEC, official = true)) {
+                        downloadGitHub(hours, official = true)
+                        afterDownload(Slots.key(Source.GH, hours, official = true))
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Warm-up is best-effort.
+        }
     }
 
     private fun prefetch() {
+        if (!firstFrameDone) return
         if (prefetchJob?.isActive == true) return
         prefetchJob = scope.launch {
             val s = settings.value
+            val feedId = ui.value.feedId
+            // Only warm the visible feed family — do not parse the hidden tab here.
             val plan = buildList {
-                if (s.showHn) add(Slots.PREFETCH.first())
-                if (s.showTrending) {
-                    Slots.OFFICIAL_WINDOWS.forEach { add(app.karmugil.trending.logic.Slot(Source.GH, it, official = true)) }
-                }
-                if (s.showNew) {
-                    add(app.karmugil.trending.logic.Slot(Source.GH, GH_NEW_REPOS_HOURS, official = false))
+                when (feedId.refresh) {
+                    FeedRefresh.HN -> {
+                        if (s.showHn) add(Slots.PREFETCH.first())
+                    }
+                    FeedRefresh.GITHUB -> {
+                        if (s.showTrending) {
+                            // Current period first; skip every other official window until opened.
+                            val hours = TrendshiftPeriod.normalizeHours(ui.value.hours)
+                            add(app.karmugil.trending.logic.Slot(Source.GH, hours, official = true))
+                        }
+                        if (s.showNew) {
+                            add(app.karmugil.trending.logic.Slot(Source.GH, GH_NEW_REPOS_HOURS, official = false))
+                        }
+                    }
+                    FeedRefresh.WORLD -> Unit
                 }
             }
             for (slotObj in plan) {
@@ -871,12 +1080,12 @@ class FeedSession(
                     afterDownload(slot)
                     val cur = ui.value
                     if (cur.feedId == FeedId.HN && slotObj.source == Source.HN) {
-                        render()
+                        renderNow()
                     } else if (cur.feedId == FeedId.GITHUB && slotObj.source == Source.GH) {
                         if (listScrolledDown && !cur.feed?.shown.isNullOrEmpty()) {
-                            ui.value = cur.copy(ghPendingUpdate = true)
+                            ui.update { it.copy(ghPendingUpdate = true) }
                         } else {
-                            render()
+                            renderNow()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -886,6 +1095,7 @@ class FeedSession(
                 }
                 delay(PREFETCH_GAP_MS)
             }
+            scheduleWarmHiddenTabs()
         }
     }
 
@@ -915,7 +1125,7 @@ class FeedSession(
             TrendingCore.ingest(slot, Source.HN, origin, nowSec(), page0, append = false)
         }
         var more = chunk.count >= HN_PAGE && chunk.oldest > origin
-        if (onScreen()) render(loading = false, trouble = null, older = more)
+        if (onScreen()) renderNow(loading = false, trouble = null, older = more)
         var rounds = 0
         while (more && rounds < HN_MAX_EXTRA_PAGES) {
             val before = chunk.oldest
@@ -931,7 +1141,7 @@ class FeedSession(
             }
             rounds++
             more = chunk.count >= HN_PAGE && chunk.oldest in (origin + 1) until before
-            if (onScreen()) render(loading = false, trouble = null, older = more)
+            if (onScreen()) renderNow(loading = false, trouble = null, older = more)
         }
     }
 
@@ -991,11 +1201,11 @@ class FeedSession(
     }
 
     private fun tick() {
-        if (loadJob?.isActive == true) {
-            ui.value = ui.value.copy(nowSec = nowSec())
-            return
-        }
-        if (needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false) else render()
+        // Only bump the clock for relative ages while idle — full ranking belongs
+        // on data changes, not every 30s while the screen is still.
+        ui.update { it.copy(nowSec = nowSec()) }
+        if (loadJob?.isActive == true) return
+        if (needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false)
     }
 
     private fun troubleFor(source: Source, e: Exception): String {
@@ -1078,7 +1288,10 @@ class FeedSession(
         /** Mirrors SHOWN_MAX in core/src/lib.rs. */
         const val CORE_MAX_SHOWN = 300
         const val THREADS_TTL_SEC = 10 * 60L
+        const val THREADS_MAX = 24
         const val GH_NEW_REPOS_HOURS = 24
+        /** Idle time before restoring the hidden tab's disk cache. */
+        const val WARM_IDLE_MS = 2_000L
 
         /**
          * Cold-start UI from Settings + already-read tab memory (Source seam).
