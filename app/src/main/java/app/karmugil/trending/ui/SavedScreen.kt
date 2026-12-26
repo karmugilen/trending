@@ -1,8 +1,15 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 package app.karmugil.trending.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,11 +68,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.Saved
@@ -79,6 +91,56 @@ import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
 import app.karmugil.trending.logic.isRepoRead
 import kotlinx.coroutines.launch
+
+// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
+private val SavedCardShape = RoundedCornerShape(14.dp)
+private val ChartAccentTeal = Color(0xFF00897B)
+private val ChartAccentBlue = Color(0xFF1E88E5)
+private const val SavedAnimMs = 220
+
+@Composable
+private fun Modifier.savedPressScale(pressed: Boolean): Modifier {
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && pressed) 0.985f else 1f,
+        animationSpec = tween(if (reduce) 0 else 120),
+        label = "savedPress",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
+private fun Modifier.savedChipScale(selected: Boolean): Modifier {
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && selected) 1.05f else 1f,
+        animationSpec = tween(if (reduce) 0 else SavedAnimMs, easing = FastOutSlowInEasing),
+        label = "savedChip",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
+private fun savedFadeInSpec() = tween<Float>(if (LocalReduceMotion.current) 0 else SavedAnimMs)
+
+@Composable
+private fun savedFadeOutSpec() = tween<Float>(if (LocalReduceMotion.current) 0 else 160)
+
+@Composable
+private fun savedPlacementSpec() = if (LocalReduceMotion.current) {
+    tween<IntOffset>(0)
+} else {
+    spring<IntOffset>(
+        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = Spring.DampingRatioNoBouncy,
+    )
+}
 
 /** Reading list of saved stories with search, sort, filters, and swipe-to-remove. */
 @Composable
@@ -148,7 +210,7 @@ fun SavedScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item(key = "header") {
+                item(key = "header", contentType = "header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -220,15 +282,17 @@ fun SavedScreen(
                 }
 
                 if (saved.isNotEmpty()) {
-                    item(key = "controls") {
+                    item(key = "controls", contentType = "controls") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = query,
                                 onValueChange = { query = it },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "Search saved stories" },
                                 placeholder = { Text("Search saved") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = SavedCardShape,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Filled.Search,
@@ -251,11 +315,16 @@ fun SavedScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                items(SavedFilter.entries, key = { it.name }) { option ->
+                                items(
+                                    items = SavedFilter.entries,
+                                    key = { it.name },
+                                    contentType = { "filter_chip" },
+                                ) { option ->
                                     val selected = option == filter
                                     FilterChip(
                                         selected = selected,
                                         onClick = { filterName = option.name },
+                                        modifier = Modifier.savedChipScale(selected),
                                         label = { Text(option.label, maxLines = 1) },
                                     )
                                 }
@@ -266,7 +335,7 @@ fun SavedScreen(
 
                 when {
                     saved.isEmpty() -> {
-                        item(key = "empty") {
+                        item(key = "empty", contentType = "empty") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -274,11 +343,14 @@ fun SavedScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                // DotLandscape stops when this item leaves composition (off-screen / gone).
                                 DotLandscape(
+                                    moving = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(150.dp)
-                                        .clip(RoundedCornerShape(16.dp)),
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .semantics { contentDescription = "Calm dots while nothing is saved" },
                                 )
                                 Text(
                                     text = "Nothing saved yet",
@@ -298,7 +370,7 @@ fun SavedScreen(
                     }
 
                     visible.isEmpty() -> {
-                        item(key = "no_matches") {
+                        item(key = "no_matches", contentType = "empty") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -326,7 +398,11 @@ fun SavedScreen(
                     }
 
                     else -> {
-                        items(visible, key = { it.story.id }) { item ->
+                        items(
+                            items = visible,
+                            key = { it.story.id },
+                            contentType = { "saved_card" },
+                        ) { item ->
                             val read = isRepoRead(item.story, seenSet)
                             if (swipeActions) {
                                 val currentItem by rememberUpdatedState(item)
@@ -349,16 +425,21 @@ fun SavedScreen(
                                     state = dismissState,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .animateItem(),
+                                        .animateItem(
+                                            fadeInSpec = savedFadeInSpec(),
+                                            fadeOutSpec = savedFadeOutSpec(),
+                                            placementSpec = savedPlacementSpec(),
+                                        ),
                                     enableDismissFromStartToEnd = false,
                                     enableDismissFromEndToStart = true,
                                     backgroundContent = {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(SavedCardShape)
                                                 .background(colors.errorContainer)
-                                                .padding(horizontal = 20.dp),
+                                                .padding(horizontal = 20.dp)
+                                                .semantics { contentDescription = "Remove from saved" },
                                             contentAlignment = Alignment.CenterEnd,
                                         ) {
                                             Row(
@@ -402,7 +483,11 @@ fun SavedScreen(
                                     onRemove = { removeWithUndo(item) },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .animateItem(),
+                                        .animateItem(
+                                            fadeInSpec = savedFadeInSpec(),
+                                            fadeOutSpec = savedFadeOutSpec(),
+                                            placementSpec = savedPlacementSpec(),
+                                        ),
                                 )
                             }
                         }
@@ -436,7 +521,8 @@ private fun SavedCard(
     val story = item.story
     val hn = story.id.startsWith("hn:")
     val gh = story.id.startsWith("gh:") || story.id.startsWith("ts:")
-    val shape = RoundedCornerShape(14.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val siteText = remember(item.story.id, story.domain, story.meta, hn, gh) {
         buildList {
             add(
@@ -453,15 +539,35 @@ private fun SavedCard(
     val savedTimeText = remember(item.savedAt, nowSec / 60) {
         "saved ${savedAgo(item.savedAt, nowSec)}"
     }
+    val sourceTint = when {
+        read -> colors.onSurfaceVariant.copy(alpha = 0.55f)
+        hn -> ChartAccentBlue
+        gh -> ChartAccentTeal
+        else -> colors.primary
+    }
 
     Surface(
-        modifier = modifier,
-        shape = shape,
+        modifier = modifier
+            .savedPressScale(pressed)
+            .semantics {
+                contentDescription = buildString {
+                    append(story.title)
+                    append(". ")
+                    append(siteText)
+                    if (read) append(". Read")
+                    append(". Saved for later")
+                }
+            },
+        shape = SavedCardShape,
         color = if (read) colors.surfaceContainerLowest else colors.surfaceContainer,
     ) {
         Column(
             modifier = Modifier
-                .clickable(onClick = onOpen)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onOpen,
+                )
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -505,7 +611,8 @@ private fun SavedCard(
                     Text(
                         text = metric,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (read) colors.onSurfaceVariant.copy(alpha = 0.65f) else colors.primary,
+                        color = if (read) colors.onSurfaceVariant.copy(alpha = 0.65f) else sourceTint,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
                 }
@@ -541,7 +648,7 @@ private fun SavedCard(
                     Icon(
                         imageVector = AppIcons.Bookmark,
                         contentDescription = "Remove from saved",
-                        tint = colors.primary,
+                        tint = ChartAccentTeal,
                         modifier = Modifier.size(18.dp),
                     )
                 }
