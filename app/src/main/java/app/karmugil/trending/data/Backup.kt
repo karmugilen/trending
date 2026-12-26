@@ -2,6 +2,8 @@ package app.karmugil.trending.data
 
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.MAX_MUTED
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
@@ -111,7 +113,8 @@ object Backup {
             .put("showTrending", settings.showTrending)
             .put("showTrendshift", settings.showTrendshift)
             .put("showNew", settings.showNew)
-            .put("showSpikes", settings.showSpikes)
+            .put("ghSource", settings.ghSource.key)
+            .put("ghSort", settings.ghSort.key)
             .put("source", settings.source.key)
             .put("mode", settings.mode.key)
             .put("hours", settings.hours)
@@ -342,12 +345,44 @@ object Backup {
         val chartMethodKey = readStringOrNull(obj, "chartMethod")
         val sourceKey = readStringOrNull(obj, "source")
         val modeKey = readStringOrNull(obj, "mode")
+        val ghSourceKey = readStringOrNull(obj, "ghSource")
+        val ghSortKey = readStringOrNull(obj, "ghSort")
         // Validate boolean type if present, even though restore never lets onboarded become false.
         readBoolean(obj, "onboarded", true)
+        // Validate legacy showSpikes type if present in older backups, then ignore.
+        if (obj.has("showSpikes") && !obj.isNull("showSpikes")) {
+            readBoolean(obj, "showSpikes", false)
+        }
+
+        val rawSource = if (sourceKey != null) Source.from(sourceKey) else defaults.source
+        val rawMode = if (modeKey != null) Mode.from(modeKey) else defaults.mode
+        val rawWorld = readBoolean(obj, "world", defaults.world)
+        val rawSpikes = readBoolean(obj, "spikes", defaults.spikes)
+        val rawTrendshift = readBoolean(obj, "trendshift", defaults.trendshift)
+        val rawGhOfficial = readBoolean(obj, "ghOfficial", defaults.ghOfficial)
+        val rawShowTrending = readBoolean(obj, "showTrending", defaults.showTrending)
+        val rawShowTrendshift = readBoolean(obj, "showTrendshift", defaults.showTrendshift)
+        val rawShowNew = readBoolean(obj, "showNew", defaults.showNew)
+
+        // Older backups without ghSource pass through the same two-tab migration.
+        val effectiveSchema = if (ghSourceKey != null) SettingsStore.SCHEMA else 4
+        val migrated = SettingsStore.migrateToTwoTabs(
+            storedSchema = effectiveSchema,
+            world = rawWorld,
+            spikes = rawSpikes,
+            trendshift = rawTrendshift,
+            source = rawSource,
+            ghOfficial = rawGhOfficial,
+            mode = rawMode,
+            showTrending = rawShowTrending,
+            showTrendshift = rawShowTrendshift,
+            showNew = rawShowNew,
+            storedGhSource = ghSourceKey,
+        )
 
         return Settings(
-            source = if (sourceKey != null) Source.from(sourceKey) else defaults.source,
-            mode = if (modeKey != null) Mode.from(modeKey) else defaults.mode,
+            source = rawSource,
+            mode = migrated.mode,
             hours = normalizeHours(readInt(obj, "hours", defaults.hours)),
             seen = readMarks,
             themeMode = if (themeKey != null) ThemeMode.from(themeKey) else defaults.themeMode,
@@ -366,24 +401,25 @@ object Backup {
             notifyHn = readBoolean(obj, "notifyHn", defaults.notifyHn),
             notifyGh = readBoolean(obj, "notifyGh", defaults.notifyGh),
             stackDependencies = stack,
-            ghOfficial = readBoolean(obj, "ghOfficial", defaults.ghOfficial),
-            spikes = readBoolean(obj, "spikes", defaults.spikes),
-            world = readBoolean(obj, "world", defaults.world),
-            trendshift = readBoolean(obj, "trendshift", defaults.trendshift),
+            ghOfficial = rawGhOfficial,
+            spikes = false,
+            world = rawWorld,
+            trendshift = false,
             tabs = readString(obj, "tabs", defaults.tabs),
             onboarded = true,
             showWorld = readBoolean(obj, "showWorld", defaults.showWorld),
             showHn = readBoolean(obj, "showHn", defaults.showHn),
-            showTrending = readBoolean(obj, "showTrending", defaults.showTrending),
-            showTrendshift = readBoolean(obj, "showTrendshift", defaults.showTrendshift),
-            showNew = readBoolean(obj, "showNew", defaults.showNew),
-            showSpikes = readBoolean(obj, "showSpikes", defaults.showSpikes),
+            showTrending = migrated.showTrending,
+            showTrendshift = migrated.showTrendshift,
+            showNew = migrated.showNew,
+            ghSource = migrated.ghSource,
+            ghSort = if (ghSortKey != null) GitHubSort.from(ghSortKey) else defaults.ghSort,
             compactCards = readBoolean(obj, "compactCards", defaults.compactCards),
             reduceMotion = readBoolean(obj, "reduceMotion", defaults.reduceMotion),
             swipeActions = readBoolean(obj, "swipeActions", defaults.swipeActions),
             showMovers = readBoolean(obj, "showMovers", defaults.showMovers),
             muted = mutes,
-        ).withAtLeastOneFeed()
+        ).withFeedId(migrated.feedId, mode = migrated.mode).withAtLeastOneFeed()
     }
 
     private fun readSavedList(root: JSONObject, key: String): List<Saved> {

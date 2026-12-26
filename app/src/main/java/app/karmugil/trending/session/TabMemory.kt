@@ -1,9 +1,10 @@
 package app.karmugil.trending.session
 
 import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Slots
-import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.normalizeHours
 import org.json.JSONObject
@@ -20,7 +21,8 @@ data class TabMemory(
     val lang: String,
     val spikesView: SpikesView = SpikesView.STORIES,
     val spikesCreatedWithin: Int = 24,
-    val spikesSource: SpikesSource = SpikesSource.ALL,
+    val ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
+    val ghSort: GitHubSort = GitHubSort.RANKED,
 )
 
 /** Encode / decode the Settings `tabs` JSON blob. */
@@ -37,7 +39,8 @@ object TabMemoryStore {
                     .put("lang", t.lang)
                     .put("spikesView", t.spikesView.name)
                     .put("spikesCreatedWithin", t.spikesCreatedWithin)
-                    .put("spikesSource", t.spikesSource.name),
+                    .put("ghSource", t.ghSource.key)
+                    .put("ghSort", t.ghSort.key),
             )
         }
         return root.toString()
@@ -59,19 +62,19 @@ object TabMemoryStore {
                 spikesView = SpikesView.entries.firstOrNull { it.name == o.optString("spikesView") }
                     ?: SpikesView.STORIES,
                 spikesCreatedWithin = Slots.spikesCreatedWithin(o.optInt("spikesCreatedWithin", 24)),
-                spikesSource = SpikesSource.entries.firstOrNull { it.name == o.optString("spikesSource") }
-                    ?: SpikesSource.ALL,
+                ghSource = GitHubSourceFilter.from(o.optString("ghSource")),
+                ghSort = GitHubSort.from(o.optString("ghSort")),
             )
         }
         return out
     }
 
-    fun normalizeTabHours(ghOfficial: Boolean, hours: Int): Int {
+    fun normalizeTabHours(isGithub: Boolean, hours: Int): Int {
         val normalized = normalizeHours(hours)
-        return if (ghOfficial && normalized == 12) 1 else normalized
+        return if (isGithub && normalized == 12) 1 else normalized
     }
 
-    fun normalizeTabFilter(ghOfficial: Boolean, filter: Filter): Filter =
-        if (ghOfficial && (filter == Filter.SECURITY || filter == Filter.RISING)) Filter.ALL
+    fun normalizeTabFilter(isGithub: Boolean, filter: Filter): Filter =
+        if (isGithub && (filter == Filter.SECURITY || filter == Filter.RISING)) Filter.ALL
         else filter
 }

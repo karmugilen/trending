@@ -3,6 +3,7 @@ package app.karmugil.trending.data
 import android.content.Context
 import android.util.Log
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.canonicalRepoKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,15 +30,26 @@ class SavedStore private constructor(context: Context) {
 
     fun isSaved(id: String): Boolean = state.value.any { it.story.id == id }
 
-    /** Save [story], or remove it when it is already saved. Returns true when it is now saved. */
+    /** Match by exact Story.id or canonical GitHub owner/name across merged sources. */
+    fun isSaved(story: Story): Boolean {
+        val repoKey = canonicalRepoKey(story)
+        return state.value.any { item ->
+            item.story.id == story.id || (repoKey != null && canonicalRepoKey(item.story) == repoKey)
+        }
+    }
+
+    /** Save [story], or remove any matching entry (including same repo under another source id). */
     fun toggle(story: Story, nowSec: Long): Boolean {
         synchronized(this) {
             val current = state.value
-            val saved = current.none { it.story.id == story.id }
+            val repoKey = canonicalRepoKey(story)
+            fun matches(item: Saved): Boolean =
+                item.story.id == story.id || (repoKey != null && canonicalRepoKey(item.story) == repoKey)
+            val saved = current.none(::matches)
             val next = if (saved) {
                 (listOf(Saved(story, nowSec)) + current).take(MAX)
             } else {
-                current.filterNot { it.story.id == story.id }
+                current.filterNot(::matches)
             }
             state.value = next
             writer.execute { write(next) }

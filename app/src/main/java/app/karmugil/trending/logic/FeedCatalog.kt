@@ -3,113 +3,97 @@ package app.karmugil.trending.logic
 /**
  * Source seam: one feed-identity module for every top tab.
  *
- * Depth at this seam: identity, visibility, tab memory key, and refresh path.
- * Adapters today:
- * - [FeedId.WORLD] — Kotlin Wikipedia parse
- * - [FeedId.HN] / [FeedId.GH_TRENDING] / [FeedId.GH_NEW] — Rust slots (maps to [Source] HN|GH)
- * - [FeedId.TRENDSHIFT] — Kotlin Trendshift monthly engagements parse
- * - [FeedId.SPIKES] — merge adapter over existing slots
- *
- * Leverage: a new feed is one [FeedId] entry (+ its adapter), not five new
- * `show*` prefs and boolean branches across ViewModel and Screen. Locality: keep
- * catalog helpers here; Settings only persists visibility flags.
+ * Simplified 2+1 feed structure:
+ * - [FeedId.HN] — Hacker News (sorts: Top, Rising, New, Spikes)
+ * - [FeedId.GITHUB] — Unified GitHub feed merging Trending, Trendshift, and New repos
+ * - [FeedId.WORLD] — Optional Wikipedia feed (off by default in Settings)
  */
 enum class FeedId(val tabKey: String, val chipLabel: String) {
-    WORLD("world", "World"),
     HN("hn", "HN"),
-    GH_TRENDING("gh:trending", "Trending"),
-    TRENDSHIFT("trendshift", "Shift"),
-    GH_NEW("gh:new", "New"),
-    SPIKES("spikes", "Spikes");
+    GITHUB("github", "GitHub"),
+    WORLD("world", "World");
 
     val isWorld: Boolean get() = this == WORLD
-    val isTrendshift: Boolean get() = this == TRENDSHIFT
-    val isSpikes: Boolean get() = this == SPIKES
+    val isGithub: Boolean get() = this == GITHUB
+    val isHn: Boolean get() = this == HN
 
     /** How this feed refreshes at the seam. */
     val refresh: FeedRefresh
         get() = when (this) {
             WORLD -> FeedRefresh.WORLD
-            TRENDSHIFT -> FeedRefresh.TRENDSHIFT
-            SPIKES -> FeedRefresh.SPIKES
-            HN, GH_TRENDING, GH_NEW -> FeedRefresh.SLOT
+            GITHUB -> FeedRefresh.GITHUB
+            HN -> FeedRefresh.HN
         }
 
-    /**
-     * Rust [Source] for single-slot feeds. Null for World / Trendshift (Kotlin)
-     * and Spikes (merge).
-     */
+    /** Rust [Source] for single-slot feeds. */
     val slotSource: Source?
         get() = when (this) {
             HN -> Source.HN
-            GH_TRENDING, GH_NEW -> Source.GH
-            WORLD, TRENDSHIFT, SPIKES -> null
+            GITHUB -> Source.GH
+            WORLD -> null
         }
-
-    /** Official GitHub Trending window when [slotSource] is GH. */
-    val slotOfficial: Boolean get() = this == GH_TRENDING
 
     companion object {
-        /** Rebuild identity from the legacy settings / UI overlays. */
+        fun fromTabKey(key: String?): FeedId? =
+            entries.firstOrNull { it.tabKey.equals(key, ignoreCase = true) }
+
+        /**
+         * Rebuild feed identity from persisted flags (handling both current
+         * two-tab installs and older 5-tab installs).
+         */
         fun fromPersisted(
             world: Boolean,
-            spikes: Boolean,
+            spikes: Boolean = false,
             trendshift: Boolean = false,
-            source: Source,
-            ghOfficial: Boolean,
+            source: Source = Source.HN,
+            ghOfficial: Boolean = false,
         ): FeedId = when {
-            spikes -> SPIKES
-            trendshift -> TRENDSHIFT
+            spikes -> HN
+            trendshift -> GITHUB
             world -> WORLD
-            source == Source.HN -> HN
-            ghOfficial -> GH_TRENDING
-            else -> GH_NEW
+            source == Source.GH || ghOfficial -> GITHUB
+            else -> HN
         }
-
-        fun fromTabKey(key: String): FeedId? = entries.firstOrNull { it.tabKey == key }
     }
 }
 
 /** Refresh path at the Source seam (adapter kind). */
 enum class FeedRefresh {
+    /** Hacker News Rust slot (plus HN Spikes view when Mode.SPIKES is active). */
+    HN,
+    /** Unified GitHub merge over Trending Search, Trendshift, and New Repos. */
+    GITHUB,
     /** Wikipedia featured feed — Kotlin adapter. */
     WORLD,
-    /** Trendshift monthly engagements — Kotlin HTML parse. */
-    TRENDSHIFT,
-    /** Merged HN + Trending + New — Spikes adapter over Rust slots. */
-    SPIKES,
-    /** One Rust cache slot (HN or GH). */
-    SLOT,
 }
 
 /**
- * Which top tabs Settings allows. Clustered here so ViewModel / Screen / onboarding
- * share one visibility interface instead of five parallel `show*` branches.
+ * Which top tabs Settings allows.
+ * GitHub stays visible whenever at least one of its 3 sources (Trending, Trendshift, New) is on.
  */
 data class FeedVisibility(
-    val showWorld: Boolean = false,
     val showHn: Boolean = true,
     val showTrending: Boolean = true,
     val showTrendshift: Boolean = true,
-    val showNew: Boolean = false,
-    val showSpikes: Boolean = false,
+    val showNew: Boolean = true,
+    val showWorld: Boolean = false,
 ) {
+    val showGithub: Boolean get() = showTrending || showTrendshift || showNew
+
     fun isVisible(id: FeedId): Boolean = when (id) {
-        FeedId.WORLD -> showWorld
         FeedId.HN -> showHn
-        FeedId.GH_TRENDING -> showTrending
-        FeedId.TRENDSHIFT -> showTrendshift
-        FeedId.GH_NEW -> showNew
-        FeedId.SPIKES -> showSpikes
+        FeedId.GITHUB -> showGithub
+        FeedId.WORLD -> showWorld
     }
 
     fun withVisible(id: FeedId, on: Boolean): FeedVisibility = when (id) {
-        FeedId.WORLD -> copy(showWorld = on)
         FeedId.HN -> copy(showHn = on)
-        FeedId.GH_TRENDING -> copy(showTrending = on)
-        FeedId.TRENDSHIFT -> copy(showTrendshift = on)
-        FeedId.GH_NEW -> copy(showNew = on)
-        FeedId.SPIKES -> copy(showSpikes = on)
+        FeedId.GITHUB -> if (on) {
+            if (showGithub) this else copy(showTrending = true, showTrendshift = true)
+        } else {
+            copy(showTrending = false, showTrendshift = false, showNew = false)
+        }
+        FeedId.WORLD -> copy(showWorld = on)
     }
 
     fun anyVisible(): Boolean = FeedCatalog.ORDER.any { isVisible(it) }
@@ -118,22 +102,19 @@ data class FeedVisibility(
     fun withAtLeastOne(): FeedVisibility =
         if (anyVisible()) this else copy(showHn = true)
 
-    /** Snapshot of visibility flags in chip order (for distinctUntilChanged). */
-    fun flagList(): List<Boolean> = FeedCatalog.ORDER.map { isVisible(it) }
+    /** Snapshot of visibility flags (for distinctUntilChanged). */
+    fun flagList(): List<Boolean> = listOf(showHn, showTrending, showTrendshift, showNew, showWorld)
 }
 
 /**
  * Catalog interface at the Source seam: chip order, visibility, and settings mapping.
  */
 object FeedCatalog {
-    /** Left-to-right chip order on the feed screen. */
+    /** Left-to-right tab order: HN, GitHub, and optional World when enabled. */
     val ORDER: List<FeedId> = listOf(
-        FeedId.WORLD,
         FeedId.HN,
-        FeedId.GH_TRENDING,
-        FeedId.TRENDSHIFT,
-        FeedId.GH_NEW,
-        FeedId.SPIKES,
+        FeedId.GITHUB,
+        FeedId.WORLD,
     )
 
     fun visible(v: FeedVisibility): List<FeedId> = ORDER.filter { v.isVisible(it) }
@@ -146,18 +127,16 @@ object FeedCatalog {
         if (v.isVisible(preferred)) preferred else firstVisible(v)
 
     fun visibilityOf(
-        showWorld: Boolean,
-        showHn: Boolean,
-        showTrending: Boolean,
+        showWorld: Boolean = false,
+        showHn: Boolean = true,
+        showTrending: Boolean = true,
         showTrendshift: Boolean = true,
-        showNew: Boolean,
-        showSpikes: Boolean,
+        showNew: Boolean = true,
     ): FeedVisibility = FeedVisibility(
-        showWorld = showWorld,
         showHn = showHn,
         showTrending = showTrending,
         showTrendshift = showTrendshift,
         showNew = showNew,
-        showSpikes = showSpikes,
+        showWorld = showWorld,
     )
 }

@@ -121,33 +121,36 @@ fun feedSummary(
     filter: Filter,
     topic: String,
     lang: String,
-    spikesCreatedWithin: Int,
-    spikesSource: SpikesSource,
-    spikesView: SpikesView,
+    spikesCreatedWithin: Int = 24,
+    spikesView: SpikesView = SpikesView.STORIES,
+    ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
+    ghSort: GitHubSort = GitHubSort.RANKED,
 ): FeedSummary {
     if (feedId.isWorld) return FeedSummary(text = "", activeFilterCount = 0)
 
     val activeCount = activeFilterCount(
         feedId = feedId,
+        mode = mode,
         filter = filter,
         topic = topic,
         lang = lang,
-        spikesSource = spikesSource,
         spikesView = spikesView,
+        ghSource = ghSource,
+        ghSort = ghSort,
     )
 
     val text = when (feedId) {
         FeedId.WORLD -> ""
-        FeedId.TRENDSHIFT, FeedId.GH_TRENDING -> periodShortLabel(hours)
-        FeedId.SPIKES -> {
-            val base = "≤${spikesCreatedWithin}h"
-            when {
-                spikesView == SpikesView.WORDS -> "$base · Words"
-                spikesSource != SpikesSource.ALL -> "$base · ${spikesSourceLabel(spikesSource)}"
-                else -> base
-            }
+        FeedId.GITHUB -> {
+            val period = periodShortLabel(hours)
+            if (ghSource != GitHubSourceFilter.ALL) "$period · ${ghSource.label}" else period
         }
-        FeedId.HN, FeedId.GH_NEW -> "${hours}h · ${modeShortLabel(mode)}"
+        FeedId.HN -> if (mode == Mode.SPIKES) {
+            val base = "≤${spikesCreatedWithin}h"
+            if (spikesView == SpikesView.WORDS) "$base · Words" else "$base · Spikes"
+        } else {
+            "${hours}h · ${modeShortLabel(mode)}"
+        }
     }
 
     return FeedSummary(text = text, activeFilterCount = activeCount)
@@ -155,20 +158,25 @@ fun feedSummary(
 
 fun activeFilterCount(
     feedId: FeedId,
+    mode: Mode = Mode.HOT,
     filter: Filter,
     topic: String,
     lang: String,
-    spikesSource: SpikesSource,
-    spikesView: SpikesView,
+    spikesView: SpikesView = SpikesView.STORIES,
+    ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
+    ghSort: GitHubSort = GitHubSort.RANKED,
 ): Int {
-    if (feedId.isWorld || feedId.isTrendshift) return 0
+    if (feedId.isWorld) return 0
     var count = 0
     if (filter != Filter.ALL) count++
     if (topic.isNotBlank()) count++
-    if (lang.isNotBlank() && feedId.slotSource == Source.GH) count++
-    if (feedId.isSpikes) {
-        if (spikesSource != SpikesSource.ALL) count++
-        if (spikesView != SpikesView.STORIES) count++
+    if (feedId.isGithub) {
+        if (lang.isNotBlank()) count++
+        if (ghSource != GitHubSourceFilter.ALL) count++
+        if (ghSort != GitHubSort.RANKED) count++
+    }
+    if (feedId.isHn && mode == Mode.SPIKES && spikesView != SpikesView.STORIES) {
+        count++
     }
     return count
 }
@@ -176,17 +184,18 @@ fun activeFilterCount(
 fun canResetFilters(
     feedId: FeedId,
     hours: Int,
+    mode: Mode = Mode.HOT,
     filter: Filter,
     topic: String,
     lang: String,
-    spikesCreatedWithin: Int,
-    spikesSource: SpikesSource,
-    spikesView: SpikesView,
+    spikesCreatedWithin: Int = 24,
+    spikesView: SpikesView = SpikesView.STORIES,
+    ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
+    ghSort: GitHubSort = GitHubSort.RANKED,
 ): Boolean {
     if (feedId.isWorld) return false
-    if (feedId.isTrendshift) return hours != 1
-    if (activeFilterCount(feedId, filter, topic, lang, spikesSource, spikesView) > 0) return true
-    if (feedId.isSpikes && spikesCreatedWithin != 24) return true
+    if (activeFilterCount(feedId, mode, filter, topic, lang, spikesView, ghSource, ghSort) > 0) return true
+    if (feedId.isHn && mode == Mode.SPIKES && spikesCreatedWithin != 24) return true
     return false
 }
 
@@ -200,13 +209,7 @@ private fun modeShortLabel(mode: Mode): String = when (mode) {
     Mode.HOT -> "Top"
     Mode.RISING -> "Rising"
     Mode.NEW -> "New"
-}
-
-private fun spikesSourceLabel(source: SpikesSource): String = when (source) {
-    SpikesSource.ALL -> "All"
-    SpikesSource.HN -> "HN"
-    SpikesSource.TRENDING -> "Trending"
-    SpikesSource.NEW -> "New"
+    Mode.SPIKES -> "Spikes"
 }
 
 private val UNMUTABLE_SITES = setOf(
@@ -256,12 +259,16 @@ data class ReadProgress(
     val shown: Int,
 )
 
-fun readProgress(shown: List<Story>, seen: Set<String>): ReadProgress {
+fun readProgress(
+    shown: List<Story>,
+    seen: Set<String>,
+    aliasById: Map<String, Set<String>> = emptyMap(),
+): ReadProgress {
     if (shown.isEmpty()) return ReadProgress(read = 0, shown = 0)
     val uniqueIds = HashSet<String>(shown.size)
     var read = 0
     for (story in shown) {
-        if (uniqueIds.add(story.id) && story.id in seen) {
+        if (uniqueIds.add(story.id) && isRepoRead(story, seen, aliasById[story.id].orEmpty())) {
             read++
         }
     }

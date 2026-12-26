@@ -77,7 +77,7 @@ fun moversAxisSpec(
     hours: Int,
     spikesCreatedWithin: Int = hours,
 ): MoversAxisSpec = when (feedId) {
-    FeedId.TRENDSHIFT, FeedId.GH_TRENDING -> when (hours) {
+    FeedId.GITHUB -> when (hours) {
         24 -> MoversAxisSpec(
             title = "Gainers this month",
             windowSec = 30L * 86_400L,
@@ -100,7 +100,7 @@ fun moversAxisSpec(
             midLabel = "12h",
         )
     }
-    FeedId.SPIKES -> {
+    FeedId.HN -> if (mode == Mode.SPIKES) {
         val h = when (spikesCreatedWithin) {
             6, 12, 24 -> spikesCreatedWithin
             else -> 24
@@ -112,17 +112,28 @@ fun moversAxisSpec(
             startLabel = "${h}h",
             midLabel = "${h / 2}h",
         )
-    }
-    FeedId.HN, FeedId.GH_NEW, FeedId.WORLD -> {
+    } else {
         val h = normalizeHours(hours)
         val title = when (mode) {
             Mode.HOT -> "Top over time"
             Mode.RISING -> "Rising over time"
             Mode.NEW -> "New over time"
+            Mode.SPIKES -> "Spikes over time"
         }
         val mid = if (h == 1) "30m" else "${h / 2}h"
         MoversAxisSpec(
             title = title,
+            windowSec = h * 3_600L,
+            windowSubtitle = "${h}h → now",
+            startLabel = "${h}h",
+            midLabel = mid,
+        )
+    }
+    FeedId.WORLD -> {
+        val h = normalizeHours(hours)
+        val mid = if (h == 1) "30m" else "${h / 2}h"
+        MoversAxisSpec(
+            title = "Top over time",
             windowSec = h * 3_600L,
             windowSubtitle = "${h}h → now",
             startLabel = "${h}h",
@@ -265,19 +276,19 @@ fun buildMoversOverTime(
     return MoversOverTimeChart(out, start, end, deltaMode, mode)
 }
 
-/** Same ordering the feed uses: Top by points/stars, Rising by speed, New by time. */
+/** Same ordering the feed uses: Top by points/stars, Rising/Spikes by speed, New by time. */
 private fun rankValue(story: Story, mode: Mode): Double = when (mode) {
     Mode.HOT -> story.score.coerceAtLeast(0.0)
     Mode.NEW -> story.t.coerceAtLeast(0L).toDouble()
-    Mode.RISING -> storySpeed(story)
+    Mode.RISING, Mode.SPIKES -> storySpeed(story)
 }
 
 /**
- * Rising hides slow rows. Top hides rows with almost no score.
+ * Rising/Spikes hides slow rows. Top hides rows with almost no score.
  * New keeps the newest rows even when they have not picked up speed yet.
  */
 private fun eligibleForMode(story: Story, mode: Mode, minSpeed: Double): Boolean = when (mode) {
-    Mode.RISING -> storySpeed(story) >= minSpeed
+    Mode.RISING, Mode.SPIKES -> storySpeed(story) >= minSpeed
     Mode.HOT -> story.score.coerceAtLeast(0.0) >= minSpeed
     Mode.NEW -> true
 }

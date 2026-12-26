@@ -132,54 +132,46 @@ class FeedPresentationTest {
             filter = Filter.UNREAD,
             topic = "rust",
             lang = "",
-            spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
-            spikesView = SpikesView.STORIES,
         )
         assertEquals("24h · Rising", hn.text)
         assertEquals(2, hn.activeFilterCount)
 
-        val trending = feedSummary(
-            feedId = FeedId.GH_TRENDING,
+        val hnSpikes = feedSummary(
+            feedId = FeedId.HN,
+            hours = 12,
+            mode = Mode.SPIKES,
+            filter = Filter.INTERESTS,
+            topic = "",
+            lang = "",
+            spikesCreatedWithin = 12,
+            spikesView = SpikesView.WORDS,
+        )
+        assertEquals("≤12h · Words", hnSpikes.text)
+        assertEquals(2, hnSpikes.activeFilterCount)
+
+        val github = feedSummary(
+            feedId = FeedId.GITHUB,
             hours = 6,
             mode = Mode.HOT,
             filter = Filter.ALL,
             topic = "",
             lang = "Kotlin",
-            spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
-            spikesView = SpikesView.STORIES,
+            ghSource = GitHubSourceFilter.TRENDSHIFT,
+            ghSort = GitHubSort.STARS,
         )
-        assertEquals("Week", trending.text)
-        assertEquals(1, trending.activeFilterCount)
+        assertEquals("Week · Trendshift", github.text)
+        assertEquals(3, github.activeFilterCount)
 
-        val shift = feedSummary(
-            feedId = FeedId.TRENDSHIFT,
+        val githubDefault = feedSummary(
+            feedId = FeedId.GITHUB,
             hours = 24,
             mode = Mode.HOT,
             filter = Filter.ALL,
             topic = "",
             lang = "",
-            spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
-            spikesView = SpikesView.STORIES,
         )
-        assertEquals("Month", shift.text)
-        assertEquals(0, shift.activeFilterCount)
-
-        val spikes = feedSummary(
-            feedId = FeedId.SPIKES,
-            hours = 12,
-            mode = Mode.RISING,
-            filter = Filter.INTERESTS,
-            topic = "",
-            lang = "",
-            spikesCreatedWithin = 12,
-            spikesSource = SpikesSource.HN,
-            spikesView = SpikesView.WORDS,
-        )
-        assertEquals("≤12h · Words", spikes.text)
-        assertEquals(3, spikes.activeFilterCount)
+        assertEquals("Month", githubDefault.text)
+        assertEquals(0, githubDefault.activeFilterCount)
 
         val world = feedSummary(
             feedId = FeedId.WORLD,
@@ -188,9 +180,6 @@ class FeedPresentationTest {
             filter = Filter.ALL,
             topic = "",
             lang = "",
-            spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
-            spikesView = SpikesView.STORIES,
         )
         assertEquals("", world.text)
         assertEquals(0, world.activeFilterCount)
@@ -315,12 +304,13 @@ class FeedPresentationTest {
 
     @Test
     fun canResetFiltersCoversEveryFeed() {
-        assertFalse(canResetFilters(FeedId.WORLD, 6, Filter.ALL, "", "", 24, SpikesSource.ALL, SpikesView.STORIES))
-        assertFalse(canResetFilters(FeedId.TRENDSHIFT, 1, Filter.ALL, "", "", 24, SpikesSource.ALL, SpikesView.STORIES))
-        assertTrue(canResetFilters(FeedId.TRENDSHIFT, 24, Filter.ALL, "", "", 24, SpikesSource.ALL, SpikesView.STORIES))
-        assertFalse(canResetFilters(FeedId.HN, 24, Filter.ALL, "", "", 24, SpikesSource.ALL, SpikesView.STORIES))
-        assertTrue(canResetFilters(FeedId.HN, 24, Filter.UNREAD, "", "", 24, SpikesSource.ALL, SpikesView.STORIES))
-        assertTrue(canResetFilters(FeedId.SPIKES, 6, Filter.ALL, "", "", 6, SpikesSource.ALL, SpikesView.STORIES))
+        assertFalse(canResetFilters(FeedId.WORLD, 6, Mode.HOT, Filter.ALL, "", ""))
+        assertFalse(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", ""))
+        assertTrue(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", "", ghSource = GitHubSourceFilter.NEW))
+        assertTrue(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", "", ghSort = GitHubSort.NEWEST))
+        assertFalse(canResetFilters(FeedId.HN, 24, Mode.HOT, Filter.ALL, "", ""))
+        assertTrue(canResetFilters(FeedId.HN, 24, Mode.HOT, Filter.SINCE_LAST_LOOK, "", ""))
+        assertTrue(canResetFilters(FeedId.HN, 6, Mode.SPIKES, Filter.ALL, "", "", spikesCreatedWithin = 6))
     }
 
     @Test
@@ -363,48 +353,31 @@ class FeedPresentationTest {
     }
 
     @Test
-    fun feedSummaryCoversGhNewAndSpikesSources() {
+    fun feedSummaryCoversHnSpikesAndGithubSources() {
         val ghNew = feedSummary(
-            feedId = FeedId.GH_NEW,
-            hours = 12,
-            mode = Mode.NEW,
+            feedId = FeedId.GITHUB,
+            hours = 1,
+            mode = Mode.HOT,
             filter = Filter.ALL,
             topic = "",
             lang = "Rust",
-            spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
-            spikesView = SpikesView.STORIES,
+            ghSource = GitHubSourceFilter.NEW,
         )
-        assertEquals("12h · New", ghNew.text)
-        assertEquals(1, ghNew.activeFilterCount)
+        assertEquals("Today · New", ghNew.text)
+        assertEquals(2, ghNew.activeFilterCount)
 
         val spikesDefault = feedSummary(
-            feedId = FeedId.SPIKES,
+            feedId = FeedId.HN,
             hours = 24,
-            mode = Mode.RISING,
+            mode = Mode.SPIKES,
             filter = Filter.ALL,
             topic = "",
             lang = "",
             spikesCreatedWithin = 24,
-            spikesSource = SpikesSource.ALL,
             spikesView = SpikesView.STORIES,
         )
-        assertEquals("≤24h", spikesDefault.text)
+        assertEquals("≤24h · Spikes", spikesDefault.text)
         assertEquals(0, spikesDefault.activeFilterCount)
-
-        val spikesTrending = feedSummary(
-            feedId = FeedId.SPIKES,
-            hours = 6,
-            mode = Mode.RISING,
-            filter = Filter.ALL,
-            topic = "",
-            lang = "",
-            spikesCreatedWithin = 6,
-            spikesSource = SpikesSource.TRENDING,
-            spikesView = SpikesView.STORIES,
-        )
-        assertEquals("≤6h · Trending", spikesTrending.text)
-        assertEquals(1, spikesTrending.activeFilterCount)
     }
 
     @Test

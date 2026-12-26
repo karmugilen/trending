@@ -8,6 +8,8 @@ import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.FeedCatalog
 import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.FeedVisibility
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.MAX_MUTED
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
@@ -77,18 +79,22 @@ data class Settings(
     val tabs: String = "",
     /** First-run onboarding finished (or skipped). */
     val onboarded: Boolean = false,
-    /** Show the World (Wikipedia) top tab. Default off; turn on in Settings. */
+    /** Show the World (Wikipedia) optional third tab. Default off. */
     val showWorld: Boolean = false,
     /** Show the Hacker News top tab. Default on. */
     val showHn: Boolean = true,
-    /** Show the GitHub Trending top tab. Default on. */
+    /** GitHub source: Trending Search. Default on. */
     val showTrending: Boolean = true,
-    /** Show the Trendshift monthly engagements tab. Default on. */
+    /** GitHub source: Trendshift engagements. Default on. */
     val showTrendshift: Boolean = true,
-    /** Show the GitHub New Repos top tab. Default off; turn on in Settings. */
-    val showNew: Boolean = false,
-    /** Show the Spikes top tab. Default off; turn on in Settings. */
-    val showSpikes: Boolean = false,
+    /** GitHub source: Newly created repos. Default on for new installs. */
+    val showNew: Boolean = true,
+    /** Active source filter on the unified GitHub tab. */
+    val ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
+    /** Active sort on the unified GitHub tab. */
+    val ghSort: GitHubSort = GitHubSort.RANKED,
+    /** Stack security advisories dismissed by the user. */
+    val dismissedAdvisories: List<String> = emptyList(),
     /** Compact card layout in the feed. */
     val compactCards: Boolean = true,
     /** Keep dot animations still. */
@@ -116,7 +122,6 @@ data class Settings(
         showTrending = showTrending,
         showTrendshift = showTrendshift,
         showNew = showNew,
-        showSpikes = showSpikes,
     )
 
     /** Last remembered top tab as a [FeedId]. */
@@ -138,7 +143,6 @@ data class Settings(
         showTrending = v.showTrending,
         showTrendshift = v.showTrendshift,
         showNew = v.showNew,
-        showSpikes = v.showSpikes,
     )
 
     /** Toggle one top tab through the Source seam; keeps at least one on. */
@@ -148,16 +152,9 @@ data class Settings(
     /** At least one top tab stays on. */
     fun withAtLeastOneFeed(): Settings = withVisibility(feedVisibility().withAtLeastOne())
 
-    /** Persist which top tab is active without five parallel boolean branches. */
+    /** Persist which top tab is active. */
     fun withFeedId(id: FeedId, hours: Int = this.hours, mode: Mode = this.mode): Settings = when (id) {
         FeedId.WORLD -> copy(world = true, spikes = false, trendshift = false)
-        FeedId.TRENDSHIFT -> copy(
-            trendshift = true,
-            spikes = false,
-            world = false,
-            hours = hours,
-        )
-        FeedId.SPIKES -> copy(hours = hours, mode = Mode.RISING, spikes = true, world = false, trendshift = false)
         FeedId.HN -> copy(
             source = Source.HN,
             ghOfficial = false,
@@ -167,18 +164,9 @@ data class Settings(
             world = false,
             trendshift = false,
         )
-        FeedId.GH_TRENDING -> copy(
+        FeedId.GITHUB -> copy(
             source = Source.GH,
             ghOfficial = true,
-            hours = hours,
-            mode = mode,
-            spikes = false,
-            world = false,
-            trendshift = false,
-        )
-        FeedId.GH_NEW -> copy(
-            source = Source.GH,
-            ghOfficial = false,
             hours = hours,
             mode = mode,
             spikes = false,
@@ -228,64 +216,83 @@ class SettingsStore private constructor(context: Context) {
         val rawShowMovers = if (prefs.contains("showMovers")) prefs.getBoolean("showMovers", true) else null
         val migratedShowMovers = migrateShowMovers(rawShowMovers, storedSchema)
 
-        val settings = clean(
-            Settings(
-                source = Source.from(prefs.getString(KEY_SRC, "hn")),
-                mode = Mode.from(prefs.getString(KEY_MODE, "hot")),
-                hours = prefs.getInt(KEY_WIN, 6),
-                seen = strings(KEY_SEEN),
-                themeMode = ThemeMode.from(prefs.getString("theme", null)),
-                palette = prefs.getInt("palette", 0),
-                dynamicColor = prefs.getBoolean("dynamic", true),
-                hideSpam = prefs.getBoolean("hideSpam", true),
-                chartStyle = migratedChartStyle,
-                chartMethod = ChartMethod.from(prefs.getString("chartMethod", null)),
-                openInApp = prefs.getBoolean("openInApp", true),
-                notify = prefs.getBoolean("notify", false),
-                notifyBreaking = prefs.getBoolean("notifyBreaking", true),
-                notifySecurity = prefs.getBoolean("notifySecurity", true),
-                interests = strings("interests"),
-                sensitivity = prefs.getInt("sensitivity", 1),
-                intervalMin = prefs.getInt("intervalMin", 30),
-                notifyHn = prefs.getBoolean("notifyHn", true),
-                notifyGh = prefs.getBoolean("notifyGh", true),
-                stackDependencies = strings("stackDependencies"),
-                lastBriefingSeenSec = prefs.getLong("lastBriefingSeenSec", 0L),
-                lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
-                ghOfficial = prefs.getBoolean("ghOfficial", false),
-                spikes = prefs.getBoolean("spikes", false),
-                // New installs land on HN (World/New/Spikes tabs default hidden).
-                world = if (!hasSchema) false else prefs.getBoolean("world", false),
-                trendshift = prefs.getBoolean("trendshift", false),
-                tabs = prefs.getString("tabs", "").orEmpty(),
-                // Brand-new installs see onboarding. Upgrades that already had a schema
-                // skip it so existing users are not forced through the welcome flow.
-                onboarded = when {
-                    prefs.contains("onboarded") -> prefs.getBoolean("onboarded", false)
-                    hasSchema -> true
-                    else -> false
-                },
-                // Defaults: HN + Trending + Shift on; World / New / Spikes off until chosen.
-                showWorld = prefs.getBoolean("showWorld", false),
-                showHn = prefs.getBoolean("showHn", true),
-                showTrending = prefs.getBoolean("showTrending", true),
-                showTrendshift = prefs.getBoolean("showTrendshift", true),
-                showNew = prefs.getBoolean("showNew", false),
-                showSpikes = prefs.getBoolean("showSpikes", false),
-                compactCards = prefs.getBoolean("compactCards", true),
-                reduceMotion = prefs.getBoolean("reduceMotion", false),
-                swipeActions = prefs.getBoolean("swipeActions", true),
-                showMovers = migratedShowMovers,
-                muted = strings("muted"),
-            ),
+        val rawSource = Source.from(prefs.getString(KEY_SRC, "hn"))
+        val rawMode = Mode.from(prefs.getString(KEY_MODE, "hot"))
+        val rawWorld = if (!hasSchema) false else prefs.getBoolean("world", false)
+        val rawSpikes = prefs.getBoolean("spikes", false)
+        val rawTrendshift = prefs.getBoolean("trendshift", false)
+        val rawGhOfficial = prefs.getBoolean("ghOfficial", false)
+        val rawShowTrending = prefs.getBoolean("showTrending", true)
+        val rawShowTrendshift = prefs.getBoolean("showTrendshift", true)
+        // Preserve false on upgrades from schema < 5; default true on brand-new installs.
+        val defaultNew = !hasSchema || storedSchema >= SCHEMA_TWO_TABS
+        val rawShowNew = prefs.getBoolean("showNew", defaultNew)
+        val rawGhSource = prefs.getString("ghSource", null)
+        val migratedFeed = migrateToTwoTabs(
+            storedSchema = storedSchema,
+            world = rawWorld,
+            spikes = rawSpikes,
+            trendshift = rawTrendshift,
+            source = rawSource,
+            ghOfficial = rawGhOfficial,
+            mode = rawMode,
+            showTrending = rawShowTrending,
+            showTrendshift = rawShowTrendshift,
+            showNew = rawShowNew,
+            storedGhSource = rawGhSource,
         )
+
+        val baseSettings = Settings(
+            source = rawSource,
+            mode = migratedFeed.mode,
+            hours = prefs.getInt(KEY_WIN, 6),
+            seen = strings(KEY_SEEN),
+            themeMode = ThemeMode.from(prefs.getString("theme", null)),
+            palette = prefs.getInt("palette", 0),
+            dynamicColor = prefs.getBoolean("dynamic", true),
+            hideSpam = prefs.getBoolean("hideSpam", true),
+            chartStyle = migratedChartStyle,
+            chartMethod = ChartMethod.from(prefs.getString("chartMethod", null)),
+            openInApp = prefs.getBoolean("openInApp", true),
+            notify = prefs.getBoolean("notify", false),
+            notifyBreaking = prefs.getBoolean("notifyBreaking", true),
+            notifySecurity = prefs.getBoolean("notifySecurity", true),
+            interests = strings("interests"),
+            sensitivity = prefs.getInt("sensitivity", 1),
+            intervalMin = prefs.getInt("intervalMin", 30),
+            notifyHn = prefs.getBoolean("notifyHn", true),
+            notifyGh = prefs.getBoolean("notifyGh", true),
+            stackDependencies = strings("stackDependencies"),
+            lastBriefingSeenSec = prefs.getLong("lastBriefingSeenSec", 0L),
+            lastFeedVisitSec = prefs.getLong("lastFeedVisitSec", 0L),
+            ghOfficial = rawGhOfficial,
+            spikes = false,
+            world = rawWorld,
+            trendshift = false,
+            tabs = prefs.getString("tabs", "").orEmpty(),
+            onboarded = when {
+                prefs.contains("onboarded") -> prefs.getBoolean("onboarded", false)
+                hasSchema -> true
+                else -> false
+            },
+            showWorld = prefs.getBoolean("showWorld", false),
+            showHn = prefs.getBoolean("showHn", true),
+            showTrending = migratedFeed.showTrending,
+            showTrendshift = migratedFeed.showTrendshift,
+            showNew = migratedFeed.showNew,
+            ghSource = migratedFeed.ghSource,
+            ghSort = GitHubSort.from(prefs.getString("ghSort", null)),
+            dismissedAdvisories = strings("dismissedAdvisories"),
+            compactCards = prefs.getBoolean("compactCards", true),
+            reduceMotion = prefs.getBoolean("reduceMotion", false),
+            swipeActions = prefs.getBoolean("swipeActions", true),
+            showMovers = migratedShowMovers,
+            muted = strings("muted"),
+        ).withFeedId(migratedFeed.feedId, mode = migratedFeed.mode)
+
+        val settings = clean(baseSettings)
         if ((hasSchema || rawChartStyle != null || rawShowMovers != null) && storedSchema < SCHEMA) {
-            prefs.edit()
-                .putString("chartStyle", settings.chartStyle.key)
-                .putBoolean("showMovers", settings.showMovers)
-                .putInt(KEY_SCHEMA, SCHEMA)
-                .putBoolean("onboarded", settings.onboarded)
-                .apply()
+            write(settings, writeSeen = false)
         }
         return settings
     }
@@ -331,7 +338,10 @@ class SettingsStore private constructor(context: Context) {
             .putBoolean("showTrending", s.showTrending)
             .putBoolean("showTrendshift", s.showTrendshift)
             .putBoolean("showNew", s.showNew)
-            .putBoolean("showSpikes", s.showSpikes)
+            .remove("showSpikes")
+            .putString("ghSource", s.ghSource.key)
+            .putString("ghSort", s.ghSort.key)
+            .putString("dismissedAdvisories", JSONArray(s.dismissedAdvisories.take(100)).toString())
             .putBoolean("compactCards", s.compactCards)
             .putBoolean("reduceMotion", s.reduceMotion)
             .putBoolean("swipeActions", s.swipeActions)
@@ -357,11 +367,112 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_WIN = "win"
         private const val KEY_SEEN = "seen"
         private const val KEY_SCHEMA = "schema"
-        internal const val SCHEMA = 4
+        internal const val SCHEMA = 5
         private const val SCHEMA_DOTS_DEFAULT = 3
         private const val SCHEMA_MOVERS_OPEN = 4
+        private const val SCHEMA_TWO_TABS = 5
         private const val MAX_SEEN = SeenMarks.MAX_SEEN
         private const val MAX_INTERESTS = 12
+
+        data class MigratedFeedPrefs(
+            val feedId: FeedId,
+            val mode: Mode,
+            val ghSource: GitHubSourceFilter,
+            val showTrending: Boolean,
+            val showTrendshift: Boolean,
+            val showNew: Boolean,
+        )
+
+        /**
+         * One-time migration to the 2-tab feed model (HN + GitHub, optional World):
+         * - Legacy Spikes tab -> HN with sort Spikes.
+         * - Legacy Trending / Shift / New -> GitHub, setting the matching Source filter
+         *   ONLY if the user had just that single GitHub source enabled.
+         * - Legacy World -> World.
+         * - Unknown -> HN.
+         */
+        internal fun migrateToTwoTabs(
+            storedSchema: Int,
+            world: Boolean,
+            spikes: Boolean,
+            trendshift: Boolean,
+            source: Source,
+            ghOfficial: Boolean,
+            mode: Mode,
+            showTrending: Boolean,
+            showTrendshift: Boolean,
+            showNew: Boolean,
+            storedGhSource: String?,
+        ): MigratedFeedPrefs {
+            val existingSource = if (storedGhSource != null) GitHubSourceFilter.from(storedGhSource) else null
+            if (storedSchema >= SCHEMA_TWO_TABS) {
+                val id = FeedId.fromPersisted(
+                    world = world,
+                    spikes = false,
+                    trendshift = false,
+                    source = source,
+                    ghOfficial = ghOfficial,
+                )
+                return MigratedFeedPrefs(
+                    feedId = id,
+                    mode = mode,
+                    ghSource = existingSource ?: GitHubSourceFilter.ALL,
+                    showTrending = showTrending,
+                    showTrendshift = showTrendshift,
+                    showNew = showNew,
+                )
+            }
+
+            if (spikes) {
+                return MigratedFeedPrefs(
+                    feedId = FeedId.HN,
+                    mode = Mode.SPIKES,
+                    ghSource = existingSource ?: GitHubSourceFilter.ALL,
+                    showTrending = showTrending,
+                    showTrendshift = showTrendshift,
+                    showNew = showNew,
+                )
+            }
+
+            val wasGithub = trendshift || source == Source.GH || ghOfficial
+            if (wasGithub) {
+                val enabledCount = (if (showTrending) 1 else 0) +
+                    (if (showTrendshift) 1 else 0) +
+                    (if (showNew) 1 else 0)
+                val inferredSource = when {
+                    existingSource != null -> existingSource
+                    enabledCount == 1 && showTrending -> GitHubSourceFilter.TRENDING
+                    enabledCount == 1 && showTrendshift -> GitHubSourceFilter.TRENDSHIFT
+                    enabledCount == 1 && showNew -> GitHubSourceFilter.NEW
+                    else -> GitHubSourceFilter.ALL
+                }
+                return MigratedFeedPrefs(
+                    feedId = FeedId.GITHUB,
+                    mode = if (mode == Mode.SPIKES) Mode.HOT else mode,
+                    ghSource = inferredSource,
+                    showTrending = showTrending,
+                    showTrendshift = showTrendshift,
+                    showNew = showNew,
+                )
+            }
+
+            val id = if (world) FeedId.WORLD else FeedId.HN
+            return MigratedFeedPrefs(
+                feedId = id,
+                mode = mode,
+                ghSource = existingSource ?: GitHubSourceFilter.ALL,
+                showTrending = showTrending,
+                showTrendshift = showTrendshift,
+                showNew = showNew,
+            )
+        }
+
+        /** Map legacy bottom-nav tab names (e.g. "RADAR" or unknown) safely onto active tabs. */
+        internal fun migrateNavTabKey(savedTab: String?): String = when (savedTab?.uppercase()) {
+            "SAVED" -> "SAVED"
+            "SETTINGS" -> "SETTINGS"
+            else -> "FEED" // FEED, legacy RADAR, or unknown -> FEED
+        }
 
         /**
          * One-time move from BARS to DOTS when upgrading from schema < 3:

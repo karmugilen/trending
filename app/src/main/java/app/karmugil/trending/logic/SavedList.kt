@@ -28,9 +28,9 @@ fun filterAndSortSaved(
         val story = item.story
         val passesFilter = when (filter) {
             SavedFilter.ALL -> true
-            SavedFilter.UNREAD -> story.id !in seen
+            SavedFilter.UNREAD -> !isRepoRead(story, seen)
             SavedFilter.HN -> story.id.startsWith("hn:")
-            SavedFilter.GITHUB -> story.id.startsWith("gh:")
+            SavedFilter.GITHUB -> story.id.startsWith("gh:") || story.id.startsWith("ts:")
         }
         if (!passesFilter) return@filter false
         if (needle.isEmpty()) return@filter true

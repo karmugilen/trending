@@ -37,22 +37,21 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import app.karmugil.trending.data.Backup
 import app.karmugil.trending.data.SavedStore
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.ThemeMode
+import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.LaunchDestination
 import app.karmugil.trending.logic.Story
-import app.karmugil.trending.logic.briefingUnreadCount
+import app.karmugil.trending.logic.canonicalRepoKey
+import app.karmugil.trending.logic.resolveLaunchDestination
 import app.karmugil.trending.notify.Notifier
 import app.karmugil.trending.notify.WatchScheduler
 import app.karmugil.trending.ui.AppNavShell
 import app.karmugil.trending.ui.AppTab
 import app.karmugil.trending.ui.OnboardingScreen
-import app.karmugil.trending.ui.RadarScreen
 import app.karmugil.trending.ui.SavedScreen
 import app.karmugil.trending.ui.SettingsScreen
 import app.karmugil.trending.ui.TrendingActions
@@ -76,13 +75,13 @@ class MainActivity : ComponentActivity() {
     private var backupMessage by mutableStateOf<String?>(null)
     private var backupIsError by mutableStateOf(false)
     private var pendingRestore by mutableStateOf<Backup.Payload?>(null)
+    private var openFeedSignal by mutableIntStateOf(0)
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationsAllowed = canNotify()
         if (granted) {
             WatchScheduler.checkNow(this)
         } else if (Build.VERSION.SDK_INT >= 33 && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
-            // Denied for good; only system settings can turn it back on.
             openNotificationSettings()
         }
     }
@@ -106,8 +105,6 @@ class MainActivity : ComponentActivity() {
             val settings by store.flow.collectAsState()
             val ui by model.ui.collectAsState()
             val saved by savedStore.flow.collectAsState()
-            val briefing by model.briefing.collectAsState()
-            val briefingLoading by model.briefingLoading.collectAsState()
             val dark = isDarkTheme(settings)
             DisposableEffect(dark) {
                 val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
@@ -127,7 +124,6 @@ class MainActivity : ComponentActivity() {
                                     showTrending = result.showTrending,
                                     showTrendshift = result.showTrendshift,
                                     showNew = result.showNew,
-                                    showSpikes = result.showSpikes,
                                 )
                             }
                             model.ensureVisibleTab(store.value)
@@ -139,42 +135,32 @@ class MainActivity : ComponentActivity() {
 
                 var tabName by rememberSaveable { mutableStateOf(AppTab.FEED.name) }
                 val tab = remember(tabName) {
-                    AppTab.entries.firstOrNull { it.name == tabName } ?: AppTab.FEED
+                    val migrated = SettingsStore.migrateNavTabKey(tabName)
+                    AppTab.entries.firstOrNull { it.name == migrated } ?: AppTab.FEED
                 }
                 var feedScrollToTopSignal by rememberSaveable { mutableIntStateOf(0) }
                 var alertsScrollSignal by rememberSaveable { mutableIntStateOf(0) }
                 val stateHolder = rememberSaveableStateHolder()
+
+                // Switch to Feed when a notification or legacy Radar link asks for it.
+                LaunchedEffect(openFeedSignal) {
+                    if (openFeedSignal > 0) {
+                        tabName = AppTab.FEED.name
+                    }
+                }
 
                 // Back from any other tab returns to Feed; Back on Feed leaves the app.
                 BackHandler(enabled = tab != AppTab.FEED) {
                     tabName = AppTab.FEED.name
                 }
 
-                // Load Radar when opened and when returning to it while stale.
-                LaunchedEffect(tab) {
-                    if (tab == AppTab.RADAR) {
-                        model.ensureBriefingFresh()
-                    }
-                }
-                val lifecycleOwner = LocalLifecycleOwner.current
-                DisposableEffect(lifecycleOwner, tab) {
-                    val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME && tab == AppTab.RADAR) {
-                            model.ensureBriefingFresh()
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                }
-
-                val seenSet = remember(ui.seen) { ui.seen.toHashSet() }
-                val radarCount = remember(briefing, seenSet) {
-                    briefingUnreadCount(briefing, seenSet)
+                val savedIds = remember(saved) { saved.mapTo(HashSet()) { it.story.id } }
+                val savedRepoKeys = remember(saved) {
+                    saved.mapNotNullTo(HashSet()) { canonicalRepoKey(it.story) }
                 }
 
                 AppNavShell(
                     selected = tab,
-                    radarCount = radarCount,
                     onSelect = { next ->
                         if (next == AppTab.FEED && tab == AppTab.FEED) {
                             feedScrollToTopSignal++
@@ -185,20 +171,6 @@ class MainActivity : ComponentActivity() {
                 ) { navBarPadding ->
                     stateHolder.SaveableStateProvider(tab.name) {
                         when (tab) {
-                            AppTab.RADAR -> RadarScreen(
-                                briefing = briefing,
-                                loading = briefingLoading,
-                                nowSec = ui.nowSec,
-                                seen = ui.seen,
-                                bottomBarPadding = navBarPadding,
-                                onOpen = { story -> model.markSeen(story.id); openUrl(story.url) },
-                                onOpenThread = { story -> model.markSeen(story.id); openUrl(story.talk) },
-                                onToggleSave = { story -> savedStore.toggle(story, ui.nowSec) },
-                                isSaved = { id -> saved.any { it.story.id == id } },
-                                onMarkCaughtUp = model::markBriefingCaughtUp,
-                                onRefresh = { model.loadBriefing() },
-                            )
-
                             AppTab.SAVED -> SavedScreen(
                                 saved = saved,
                                 seen = ui.seen,
@@ -239,7 +211,8 @@ class MainActivity : ComponentActivity() {
                                     notifying = settings.notify && notificationsAllowed,
                                     chartStyle = settings.chartStyle,
                                     chartMethod = settings.chartMethod,
-                                    saved = remember(saved) { saved.mapTo(HashSet()) { it.story.id } },
+                                    saved = savedIds,
+                                    savedRepoKeys = savedRepoKeys,
                                     hasInterests = settings.interests.isNotEmpty(),
                                     interests = settings.interests,
                                     feedVisibility = settings.feedVisibility(),
@@ -253,7 +226,6 @@ class MainActivity : ComponentActivity() {
                                     scrollToTopSignal = feedScrollToTopSignal,
                                     showNavOverflow = false,
                                     actions = TrendingActions(
-                                        onSource = model::selectSource,
                                         onMode = model::selectMode,
                                         onHours = model::selectHours,
                                         onRefresh = model::refresh,
@@ -278,16 +250,15 @@ class MainActivity : ComponentActivity() {
                                         onTopic = model::toggleTopic,
                                         onLang = model::toggleLang,
                                         onClearNarrowing = model::clearNarrowing,
-                                        onRadar = {
-                                            model.ensureBriefingFresh()
-                                            tabName = AppTab.RADAR.name
-                                        },
-                                        onGhOfficial = model::selectGhOfficial,
                                         onFeed = model::selectFeed,
                                         onSpikesView = model::selectSpikesView,
                                         onSpikesWord = model::pickSpikesWord,
                                         onSpikesCreatedWithin = model::selectSpikesCreatedWithin,
-                                        onSpikesSource = model::selectSpikesSource,
+                                        onGitHubSource = model::selectGitHubSource,
+                                        onGitHubSort = model::selectGitHubSort,
+                                        onDismissAdvisory = model::dismissStackAdvisory,
+                                        onScrolledDownChange = model::setFeedScrolledDown,
+                                        onApplyPendingGitHubUpdate = model::applyPendingGitHubUpdate,
                                         onToggleSaved = { story -> savedStore.toggle(story, System.currentTimeMillis() / 1000) },
                                         onSaved = { tabName = AppTab.SAVED.name },
                                         onDiscussions = model::discussions,
@@ -328,13 +299,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         // After composition so Custom Tabs / browser open reliably from a cold start.
-        handleNotificationIntent(intent)
+        handleLaunchIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleLaunchIntent(intent)
     }
 
     override fun onStart() {
@@ -344,7 +315,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // The user may have changed the permission in system settings.
         notificationsAllowed = canNotify()
     }
 
@@ -462,19 +432,48 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, "Backup restored", Toast.LENGTH_SHORT).show()
     }
 
-    /** Mark the story as read (dims the feed row) and open its link when a notification was tapped. */
-    private fun handleNotificationIntent(intent: Intent?) {
+    /**
+     * Route notification taps, widget clicks, and any legacy Radar intent/deep link
+     * through [resolveLaunchDestination].
+     */
+    private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null) return
         val id = intent.getStringExtra(Notifier.EXTRA_STORY_ID)
         val url = intent.getStringExtra(Notifier.EXTRA_OPEN_URL)
-        if (id.isNullOrBlank() && url.isNullOrBlank()) return
+        val openRadar = intent.getBooleanExtra("open_radar", false) ||
+            intent.getBooleanExtra("radar", false)
+        val destination = resolveLaunchDestination(
+            storyId = id,
+            openUrl = url,
+            openRadar = openRadar,
+            action = intent.action,
+            dataUri = intent.dataString,
+        )
         intent.removeExtra(Notifier.EXTRA_STORY_ID)
         intent.removeExtra(Notifier.EXTRA_OPEN_URL)
-        if (!id.isNullOrBlank()) {
-            model.markSeen(id)
-            NotificationManagerCompat.from(this).cancel(id.hashCode())
+        intent.removeExtra("open_radar")
+        intent.removeExtra("radar")
+
+        when (destination) {
+            is LaunchDestination.OpenStory -> {
+                destination.storyId?.let { storyId ->
+                    model.markSeen(storyId)
+                    NotificationManagerCompat.from(this).cancel(storyId.hashCode())
+                }
+                openUrl(destination.url)
+            }
+            LaunchDestination.OpenFeedSinceLastLooked -> {
+                openFeedSignal++
+                model.selectFilter(Filter.SINCE_LAST_LOOK)
+            }
+            LaunchDestination.OpenFeed -> {
+                if (!id.isNullOrBlank()) {
+                    model.markSeen(id)
+                    NotificationManagerCompat.from(this).cancel(id.hashCode())
+                    openFeedSignal++
+                }
+            }
         }
-        if (!url.isNullOrBlank()) openUrl(url)
     }
 
     private fun canNotify(): Boolean {
@@ -523,7 +522,6 @@ class MainActivity : ComponentActivity() {
     private fun copyLink(story: Story) {
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText(story.title, story.url))
-        // Android 13+ shows its own confirmation.
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
     }
 
@@ -540,7 +538,7 @@ class MainActivity : ComponentActivity() {
                     .launchUrl(this, uri)
                 return
             } catch (_: ActivityNotFoundException) {
-                // No browser with Custom Tabs; fall through to any app that can open it.
+                // Fall through to any app that can open it.
             }
         }
         try {

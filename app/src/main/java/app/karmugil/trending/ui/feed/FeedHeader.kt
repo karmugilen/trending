@@ -73,7 +73,7 @@ import app.karmugil.trending.ui.TrendingActions
 
 /**
  * Slim top line: title and status on the left, Search and Filters on the right.
- * While [showOverflow] is true (bottomBarPadding == 0.dp), Radar, Saved, Alerts
+ * While [showOverflow] is true (bottomBarPadding == 0.dp), Saved, Alerts,
  * and Settings remain reachable in an overflow menu.
  */
 @Composable
@@ -128,7 +128,7 @@ internal fun FeedTopBar(
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!ui.world && !ui.feedId.isTrendshift) {
+            if (!ui.world) {
                 IconButton(onClick = { buzz(); onSearch() }) {
                     Icon(
                         Icons.Filled.Search,
@@ -178,11 +178,6 @@ internal fun FeedTopBar(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Radar") },
-                            leadingIcon = { Icon(AppIcons.Radar, contentDescription = null, tint = colors.primary) },
-                            onClick = { menuOpen = false; buzz(); actions.onRadar() },
-                        )
                         DropdownMenuItem(
                             text = { Text("Saved") },
                             leadingIcon = { Icon(AppIcons.BookmarkBorder, contentDescription = null) },
@@ -509,11 +504,9 @@ internal fun statusLine(ui: TrendingUi): String {
     if (feed == null) return if (ui.trouble != null) "Offline" else "Loading…"
     val count = TrendingCore.fmtCompact(feed.total.toDouble())
     val what = when {
-        ui.feedId.isTrendshift -> if (feed.total == 1L) "engagement" else "engagements"
         ui.spikes -> if (feed.matching == 1) "spike" else "spikes"
-        ui.source == Source.HN -> if (feed.total == 1L) "story" else "stories"
-        ui.ghOfficial -> "trending repos"
-        else -> "new repos"
+        ui.github -> if (feed.total == 1L) "repo" else "repos"
+        else -> if (feed.total == 1L) "story" else "stories"
     }
     val fresh = when {
         ui.loading -> "Updating…"
@@ -534,7 +527,7 @@ internal fun shortAge(t: Long, now: Long): String = TrendingCore.fmtAgo(t, now)
 
 /** "last hour", "last 6 hours" or "today", "this week", "this month". */
 internal fun lastPhrase(hours: Int, ui: TrendingUi? = null): String {
-    if (ui != null && (ui.feedId.isTrendshift || (ui.source == Source.GH && ui.ghOfficial))) {
+    if (ui != null && ui.github) {
         return when (hours) {
             24 -> "this month"
             6 -> "this week"

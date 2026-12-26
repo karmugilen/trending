@@ -391,33 +391,46 @@ fun SettingsScreen(
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
                         )
                         Text(
-                            text = "Pick which feeds show in the top strip. At least one stays on.",
+                            text = "Choose which feed tabs show at the top. At least one stays on.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
                         )
                         SettingSwitchItem(
-                            icon = AppIcons.Layers,
-                            title = "World",
-                            subtitle = "Wikipedia news and most read",
-                            checked = settings.showWorld,
-                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.WORLD, checked) } },
-                        )
-                        SettingDivider()
-                        SettingSwitchItem(
                             icon = AppIcons.Tag,
                             title = "Hacker News",
-                            subtitle = "Front page and rising posts",
+                            subtitle = "Top, rising, new, and spikes",
                             checked = settings.showHn,
                             onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.HN, checked) } },
                         )
                         SettingDivider()
                         SettingSwitchItem(
+                            icon = AppIcons.Layers,
+                            title = "World (optional)",
+                            subtitle = "Wikipedia news and most read",
+                            checked = settings.showWorld,
+                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.WORLD, checked) } },
+                        )
+                        SettingDivider()
+                        Text(
+                            text = "GitHub sources",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+                        )
+                        Text(
+                            text = "Combined into the GitHub tab. Turn all three off to hide GitHub.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                        )
+                        SettingSwitchItem(
                             icon = AppIcons.TrendingUp,
-                            title = "GitHub Trending",
+                            title = "Trending",
                             subtitle = "Repos gaining stars fast",
                             checked = settings.showTrending,
-                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.GH_TRENDING, checked) } },
+                            onCheckedChange = { checked -> onChange { it.copy(showTrending = checked).withAtLeastOneFeed() } },
                         )
                         SettingDivider()
                         SettingSwitchItem(
@@ -425,7 +438,7 @@ fun SettingsScreen(
                             title = "Trendshift",
                             subtitle = "Daily, weekly, and monthly engagements",
                             checked = settings.showTrendshift,
-                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.TRENDSHIFT, checked) } },
+                            onCheckedChange = { checked -> onChange { it.copy(showTrendshift = checked).withAtLeastOneFeed() } },
                         )
                         SettingDivider()
                         SettingSwitchItem(
@@ -433,15 +446,7 @@ fun SettingsScreen(
                             title = "New repos",
                             subtitle = "Freshly created GitHub projects",
                             checked = settings.showNew,
-                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.GH_NEW, checked) } },
-                        )
-                        SettingDivider()
-                        SettingSwitchItem(
-                            icon = AppIcons.Bolt,
-                            title = "Spikes",
-                            subtitle = "Breakouts across HN and GitHub",
-                            checked = settings.showSpikes,
-                            onCheckedChange = { checked -> onChange { it.withFeedVisible(FeedId.SPIKES, checked) } },
+                            onCheckedChange = { checked -> onChange { it.copy(showNew = checked).withAtLeastOneFeed() } },
                         )
                     }
                 }
@@ -645,7 +650,7 @@ fun SettingsScreen(
                         SettingItemContainer(
                             icon = AppIcons.Tag,
                             title = "Interests",
-                            subtitle = "Highlight matching stories in feeds, Radar, and alerts",
+                            subtitle = "Highlight matching stories in feeds and alerts",
                         ) {
                             InterestsEditor(settings = settings, onChange = onChange)
                         }
@@ -654,7 +659,7 @@ fun SettingsScreen(
                         SettingItemContainer(
                             icon = AppIcons.Block,
                             title = "Muted words and sites",
-                            subtitle = "Hide matching stories across feeds, Radar, and alerts (${settings.muted.size}/$MAX_MUTED)",
+                            subtitle = "Hide matching stories across feeds and alerts (${settings.muted.size}/$MAX_MUTED)",
                         ) {
                             MutesEditor(muted = settings.muted, onChange = onChange)
                         }
@@ -663,7 +668,7 @@ fun SettingsScreen(
                         SettingItemContainer(
                             icon = AppIcons.Shield,
                             title = "Tech stack",
-                            subtitle = "Flag security advisories affecting your packages",
+                            subtitle = "Show a feed card and alerts for advisories affecting your packages",
                         ) {
                             StackDependenciesEditor(
                                 dependencies = settings.stackDependencies,

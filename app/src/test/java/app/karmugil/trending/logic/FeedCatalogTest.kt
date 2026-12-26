@@ -7,151 +7,78 @@ import org.junit.Test
 
 class FeedCatalogTest {
     @Test
-    fun tabKeysMatchLegacyMemoryKeys() {
-        assertEquals("world", FeedId.WORLD.tabKey)
+    fun tabKeysAndLabelsMatchTwoPlusOneStructure() {
         assertEquals("hn", FeedId.HN.tabKey)
-        assertEquals("gh:trending", FeedId.GH_TRENDING.tabKey)
-        assertEquals("trendshift", FeedId.TRENDSHIFT.tabKey)
-        assertEquals("gh:new", FeedId.GH_NEW.tabKey)
-        assertEquals("spikes", FeedId.SPIKES.tabKey)
+        assertEquals("github", FeedId.GITHUB.tabKey)
+        assertEquals("world", FeedId.WORLD.tabKey)
+        assertEquals("HN", FeedId.HN.chipLabel)
+        assertEquals("GitHub", FeedId.GITHUB.chipLabel)
+        assertEquals("World", FeedId.WORLD.chipLabel)
     }
 
     @Test
-    fun fromPersistedMapsOverlaysToIdentity() {
-        assertEquals(
-            FeedId.WORLD,
-            FeedId.fromPersisted(world = true, spikes = false, source = Source.HN, ghOfficial = false),
-        )
-        assertEquals(
-            FeedId.SPIKES,
-            FeedId.fromPersisted(world = false, spikes = true, source = Source.GH, ghOfficial = true),
-        )
-        // Spikes wins over Trendshift / World.
-        assertEquals(
-            FeedId.SPIKES,
-            FeedId.fromPersisted(
-                world = true,
-                spikes = true,
-                trendshift = true,
-                source = Source.HN,
-                ghOfficial = false,
-            ),
-        )
-        assertEquals(
-            FeedId.TRENDSHIFT,
-            FeedId.fromPersisted(
-                world = false,
-                spikes = false,
-                trendshift = true,
-                source = Source.HN,
-                ghOfficial = false,
-            ),
-        )
-        assertEquals(
-            FeedId.HN,
-            FeedId.fromPersisted(world = false, spikes = false, source = Source.HN, ghOfficial = false),
-        )
-        assertEquals(
-            FeedId.GH_TRENDING,
-            FeedId.fromPersisted(world = false, spikes = false, source = Source.GH, ghOfficial = true),
-        )
-        assertEquals(
-            FeedId.GH_NEW,
-            FeedId.fromPersisted(world = false, spikes = false, source = Source.GH, ghOfficial = false),
-        )
+    fun fromPersistedMapsLegacyAndCurrentFlagsToTwoTabs() {
+        assertEquals(FeedId.WORLD, FeedId.fromPersisted(world = true))
+        assertEquals(FeedId.HN, FeedId.fromPersisted(world = false, spikes = true, source = Source.GH, ghOfficial = true))
+        assertEquals(FeedId.GITHUB, FeedId.fromPersisted(world = false, trendshift = true))
+        assertEquals(FeedId.HN, FeedId.fromPersisted(world = false, source = Source.HN))
+        assertEquals(FeedId.GITHUB, FeedId.fromPersisted(world = false, source = Source.GH, ghOfficial = true))
+        assertEquals(FeedId.GITHUB, FeedId.fromPersisted(world = false, source = Source.GH, ghOfficial = false))
     }
 
     @Test
     fun refreshPathsAndSlotMapping() {
+        assertEquals(FeedRefresh.HN, FeedId.HN.refresh)
+        assertEquals(FeedRefresh.GITHUB, FeedId.GITHUB.refresh)
         assertEquals(FeedRefresh.WORLD, FeedId.WORLD.refresh)
-        assertEquals(FeedRefresh.TRENDSHIFT, FeedId.TRENDSHIFT.refresh)
-        assertEquals(FeedRefresh.SPIKES, FeedId.SPIKES.refresh)
-        assertEquals(FeedRefresh.SLOT, FeedId.HN.refresh)
-        assertEquals(FeedRefresh.SLOT, FeedId.GH_TRENDING.refresh)
-        assertEquals(FeedRefresh.SLOT, FeedId.GH_NEW.refresh)
 
-        assertEquals(null, FeedId.WORLD.slotSource)
-        assertEquals(null, FeedId.TRENDSHIFT.slotSource)
-        assertEquals(null, FeedId.SPIKES.slotSource)
         assertEquals(Source.HN, FeedId.HN.slotSource)
-        assertEquals(Source.GH, FeedId.GH_TRENDING.slotSource)
-        assertEquals(Source.GH, FeedId.GH_NEW.slotSource)
-        assertTrue(FeedId.GH_TRENDING.slotOfficial)
-        assertFalse(FeedId.GH_NEW.slotOfficial)
-        assertFalse(FeedId.HN.slotOfficial)
-        assertFalse(FeedId.TRENDSHIFT.slotOfficial)
+        assertEquals(Source.GH, FeedId.GITHUB.slotSource)
+        assertEquals(null, FeedId.WORLD.slotSource)
     }
 
     @Test
-    fun visibilityHelpers() {
+    fun visibilityDefaultsAndGithubSourceGrouping() {
         val defaults = FeedVisibility()
-        assertFalse(defaults.isVisible(FeedId.WORLD))
         assertTrue(defaults.isVisible(FeedId.HN))
-        assertTrue(defaults.isVisible(FeedId.GH_TRENDING))
-        assertTrue(defaults.isVisible(FeedId.TRENDSHIFT))
-        assertFalse(defaults.isVisible(FeedId.GH_NEW))
-        assertFalse(defaults.isVisible(FeedId.SPIKES))
-        assertEquals(
-            listOf(FeedId.HN, FeedId.GH_TRENDING, FeedId.TRENDSHIFT),
-            FeedCatalog.visible(defaults),
-        )
+        assertTrue(defaults.isVisible(FeedId.GITHUB))
+        assertFalse(defaults.isVisible(FeedId.WORLD))
+        assertEquals(listOf(FeedId.HN, FeedId.GITHUB), FeedCatalog.visible(defaults))
         assertEquals(FeedId.HN, FeedCatalog.firstVisible(defaults))
 
+        // GitHub stays visible when any one of its three sources is on.
+        val onlyNew = FeedVisibility(showHn = true, showTrending = false, showTrendshift = false, showNew = true)
+        assertTrue(onlyNew.isVisible(FeedId.GITHUB))
+
         val none = FeedVisibility(
-            showWorld = false,
             showHn = false,
             showTrending = false,
             showTrendshift = false,
             showNew = false,
-            showSpikes = false,
+            showWorld = false,
         )
         assertFalse(none.anyVisible())
         assertTrue(none.withAtLeastOne().isVisible(FeedId.HN))
-        assertEquals(FeedId.HN, FeedCatalog.firstVisible(none.withAtLeastOne()))
     }
 
     @Test
     fun resolveOrFallbackSkipsHiddenPreferred() {
         val v = FeedVisibility(
-            showWorld = true,
             showHn = false,
             showTrending = false,
             showTrendshift = false,
             showNew = false,
-            showSpikes = true,
+            showWorld = true,
         )
         assertEquals(FeedId.WORLD, FeedCatalog.resolveOrFallback(FeedId.WORLD, v))
-        assertEquals(FeedId.SPIKES, FeedCatalog.resolveOrFallback(FeedId.SPIKES, v))
-        // HN hidden → first visible is World.
         assertEquals(FeedId.WORLD, FeedCatalog.resolveOrFallback(FeedId.HN, v))
-        assertEquals(listOf(FeedId.WORLD, FeedId.SPIKES), FeedCatalog.visible(v))
-    }
-
-    @Test
-    fun withVisibleTogglesOneFlag() {
-        val v = FeedVisibility().withVisible(FeedId.WORLD, true).withVisible(FeedId.GH_NEW, true)
-        assertTrue(v.showWorld)
-        assertTrue(v.showNew)
-        assertTrue(v.showHn)
-        assertEquals(
-            listOf(FeedId.WORLD, FeedId.HN, FeedId.GH_TRENDING, FeedId.TRENDSHIFT, FeedId.GH_NEW),
-            FeedCatalog.visible(v),
-        )
+        assertEquals(FeedId.WORLD, FeedCatalog.resolveOrFallback(FeedId.GITHUB, v))
+        assertEquals(listOf(FeedId.WORLD), FeedCatalog.visible(v))
     }
 
     @Test
     fun chipOrderIsStable() {
-        assertEquals(
-            listOf(
-                FeedId.WORLD,
-                FeedId.HN,
-                FeedId.GH_TRENDING,
-                FeedId.TRENDSHIFT,
-                FeedId.GH_NEW,
-                FeedId.SPIKES,
-            ),
-            FeedCatalog.ORDER,
-        )
+        assertEquals(listOf(FeedId.HN, FeedId.GITHUB, FeedId.WORLD), FeedCatalog.ORDER)
         assertEquals(FeedCatalog.ORDER, FeedId.entries.toList())
     }
 
@@ -160,6 +87,6 @@ class FeedCatalogTest {
         for (id in FeedId.entries) {
             assertEquals(id, FeedId.fromTabKey(id.tabKey))
         }
-        assertEquals(null, FeedId.fromTabKey("nope"))
+        assertEquals(null, FeedId.fromTabKey("radar"))
     }
 }

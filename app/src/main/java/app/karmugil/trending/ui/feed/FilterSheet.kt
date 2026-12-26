@@ -37,12 +37,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.TrendingUi
-import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Lang
 import app.karmugil.trending.logic.Mode
-import app.karmugil.trending.logic.Source
-import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.Topic
 import app.karmugil.trending.logic.canResetFilters
@@ -58,6 +58,7 @@ import app.karmugil.trending.ui.TrendingActions
 internal fun FilterSheet(
     ui: TrendingUi,
     hasInterests: Boolean,
+    feedVisibility: FeedVisibility,
     buzz: () -> Unit,
     actions: TrendingActions,
     onClearMarks: () -> Unit,
@@ -70,6 +71,7 @@ internal fun FilterSheet(
         FilterContent(
             ui = ui,
             hasInterests = hasInterests,
+            feedVisibility = feedVisibility,
             buzz = buzz,
             actions = actions,
             onClearMarks = {
@@ -94,6 +96,7 @@ internal fun FilterSheet(
 internal fun FilterContent(
     ui: TrendingUi,
     hasInterests: Boolean,
+    feedVisibility: FeedVisibility,
     buzz: () -> Unit,
     actions: TrendingActions,
     onClearMarks: () -> Unit,
@@ -101,17 +104,19 @@ internal fun FilterContent(
 ) {
     if (ui.world) return
     val colors = MaterialTheme.colorScheme
-    val isOfficial = ui.feedId == FeedId.GH_TRENDING
-    val isShift = ui.feedId.isTrendshift
+    val isGithub = ui.github
+    val isHnSpikes = ui.spikes
     val resetEnabled = canResetFilters(
         feedId = ui.feedId,
         hours = ui.hours,
+        mode = ui.mode,
         filter = ui.filter,
         topic = ui.topic,
         lang = ui.lang,
         spikesCreatedWithin = ui.spikesCreatedWithin,
-        spikesSource = ui.spikesSource,
         spikesView = ui.spikesView,
+        ghSource = ui.ghSource,
+        ghSort = ui.ghSort,
     )
 
     Column(
@@ -133,15 +138,10 @@ internal fun FilterContent(
                 TextButton(
                     onClick = {
                         buzz()
-                        if (isShift) {
-                            actions.onHours(1)
-                        } else {
-                            if (ui.narrowed) actions.onClearNarrowing()
-                            if (ui.spikes) {
-                                if (ui.spikesSource != SpikesSource.ALL) actions.onSpikesSource(SpikesSource.ALL)
-                                if (ui.spikesView != SpikesView.STORIES) actions.onSpikesView(SpikesView.STORIES)
-                                if (ui.spikesCreatedWithin != 24) actions.onSpikesCreatedWithin(24)
-                            }
+                        if (ui.narrowed) actions.onClearNarrowing()
+                        if (isHnSpikes) {
+                            if (ui.spikesView != SpikesView.STORIES) actions.onSpikesView(SpikesView.STORIES)
+                            if (ui.spikesCreatedWithin != 24) actions.onSpikesCreatedWithin(24)
                         }
                     },
                 ) {
@@ -150,48 +150,90 @@ internal fun FilterContent(
             }
         }
 
-        // 1. Time window / period / created-within
-        val windowLabel = when {
-            ui.spikes -> "Created within"
-            isShift || isOfficial -> "Period"
-            else -> "Time window"
-        }
-        val periods = when {
-            ui.spikes -> listOf(6 to "≤6h", 12 to "≤12h", 24 to "≤24h")
-            isShift || isOfficial -> listOf(1 to "Today", 6 to "This week", 24 to "This month")
-            else -> listOf(1 to "1h", 6 to "6h", 12 to "12h", 24 to "24h")
-        }
-        FilterSection(windowLabel) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                for ((h, label) in periods) {
-                    val sel = if (ui.spikes) ui.spikesCreatedWithin == h else ui.hours == h
-                    FilterChip(
-                        selected = sel,
-                        onClick = {
-                            buzz()
-                            if (ui.spikes) actions.onSpikesCreatedWithin(h) else actions.onHours(h)
-                        },
-                        label = { Text(label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primaryContainer,
-                            selectedLabelColor = colors.onPrimaryContainer,
-                        ),
-                    )
+        if (isGithub) {
+            // 1. GitHub Source (All, Trending, Trendshift, New — respecting Settings toggles)
+            val sourceChoices = buildList {
+                add(GitHubSourceFilter.ALL)
+                if (feedVisibility.showTrending) add(GitHubSourceFilter.TRENDING)
+                if (feedVisibility.showTrendshift) add(GitHubSourceFilter.TRENDSHIFT)
+                if (feedVisibility.showNew) add(GitHubSourceFilter.NEW)
+            }
+            if (sourceChoices.size > 2) {
+                FilterSection("Source") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for (choice in sourceChoices) {
+                            val sel = ui.ghSource == choice
+                            FilterChip(
+                                selected = sel,
+                                onClick = { buzz(); actions.onGitHubSource(choice) },
+                                label = { Text(choice.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.secondaryContainer,
+                                    selectedLabelColor = colors.onSecondaryContainer,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
-        }
 
-        // 2. Sort / Mode (HN and GitHub New Repos)
-        if (!isShift && !isOfficial && !ui.spikes) {
+            // 2. GitHub Period (Today / This week / This month)
+            FilterSection("Period") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for ((h, label) in listOf(1 to "Today", 6 to "This week", 24 to "This month")) {
+                        val sel = ui.hours == h
+                        FilterChip(
+                            selected = sel,
+                            onClick = { buzz(); actions.onHours(h) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primaryContainer,
+                                selectedLabelColor = colors.onPrimaryContainer,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // 3. GitHub Sort (Best rank / Most stars / Newest)
             FilterSection("Sort by") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    for ((mode, label) in listOf(Mode.HOT to "Top", Mode.RISING to "Rising", Mode.NEW to "New")) {
+                    for (sort in GitHubSort.entries) {
+                        val sel = ui.ghSort == sort
+                        FilterChip(
+                            selected = sel,
+                            onClick = { buzz(); actions.onGitHubSort(sort) },
+                            label = { Text(sort.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.secondaryContainer,
+                                selectedLabelColor = colors.onSecondaryContainer,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            // HN Sort (Top / Rising / New / Spikes)
+            FilterSection("Sort by") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for ((mode, label) in listOf(
+                        Mode.HOT to "Top",
+                        Mode.RISING to "Rising",
+                        Mode.NEW to "New",
+                        Mode.SPIKES to "Spikes",
+                    )) {
                         val sel = ui.mode == mode
                         FilterChip(
                             selected = sel,
@@ -205,65 +247,97 @@ internal fun FilterContent(
                     }
                 }
             }
-        }
 
-        // 3. Spikes Source and View
-        if (ui.spikes) {
-            FilterSection("Source") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for ((source, label) in listOf(
-                        SpikesSource.ALL to "All",
-                        SpikesSource.HN to "HN",
-                        SpikesSource.TRENDING to "Trending",
-                        SpikesSource.NEW to "New",
-                    )) {
-                        val sel = ui.spikesSource == source
-                        FilterChip(
-                            selected = sel,
-                            onClick = { buzz(); actions.onSpikesSource(source) },
-                            label = { Text(label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.secondaryContainer,
-                                selectedLabelColor = colors.onSecondaryContainer,
-                            ),
-                        )
+            // HN Window or Spikes-only options
+            if (isHnSpikes) {
+                FilterSection("Created within") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for ((h, label) in listOf(6 to "≤6h", 12 to "≤12h", 24 to "≤24h")) {
+                            val sel = ui.spikesCreatedWithin == h
+                            FilterChip(
+                                selected = sel,
+                                onClick = { buzz(); actions.onSpikesCreatedWithin(h) },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.primaryContainer,
+                                    selectedLabelColor = colors.onPrimaryContainer,
+                                ),
+                            )
+                        }
+                    }
+                }
+                FilterSection("View") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for ((view, label) in listOf(SpikesView.STORIES to "Stories", SpikesView.WORDS to "Words")) {
+                            val sel = ui.spikesView == view
+                            FilterChip(
+                                selected = sel,
+                                onClick = { buzz(); actions.onSpikesView(view) },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.tertiaryContainer,
+                                    selectedLabelColor = colors.onTertiaryContainer,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } else {
+                FilterSection("Time window") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for ((h, label) in listOf(1 to "1h", 6 to "6h", 12 to "12h", 24 to "24h")) {
+                            val sel = ui.hours == h
+                            FilterChip(
+                                selected = sel,
+                                onClick = { buzz(); actions.onHours(h) },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.primaryContainer,
+                                    selectedLabelColor = colors.onPrimaryContainer,
+                                ),
+                            )
+                        }
                     }
                 }
             }
-            FilterSection("View") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for ((view, label) in listOf(SpikesView.STORIES to "Spikes", SpikesView.WORDS to "Words")) {
-                        val sel = ui.spikesView == view
-                        FilterChip(
-                            selected = sel,
-                            onClick = { buzz(); actions.onSpikesView(view) },
-                            label = { Text(label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.tertiaryContainer,
-                                selectedLabelColor = colors.onTertiaryContainer,
-                            ),
-                        )
-                    }
-                }
-            }
         }
 
-        // 4. Quick filters: For you & Unread
+        // Show: Since last looked, For you, Unread
         val counts = ui.feed?.counts
-        val showForYou = !isShift && (hasInterests || ui.filter == Filter.INTERESTS)
-        val showUnread = !isShift && (ui.seen.isNotEmpty() || ui.filter == Filter.UNREAD)
-        if (showForYou || showUnread) {
+        val showSinceLastLook = ui.sinceLastLookSec > 0L || ui.filter == Filter.SINCE_LAST_LOOK
+        val showForYou = hasInterests || ui.filter == Filter.INTERESTS
+        val showUnread = ui.seen.isNotEmpty() || ui.filter == Filter.UNREAD
+        if (showSinceLastLook || showForYou || showUnread) {
             FilterSection("Show") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (showSinceLastLook) {
+                        val sel = ui.filter == Filter.SINCE_LAST_LOOK
+                        FilterChip(
+                            selected = sel,
+                            onClick = {
+                                buzz()
+                                actions.onFilter(if (sel) Filter.ALL else Filter.SINCE_LAST_LOOK)
+                            },
+                            label = {
+                                Text("Since last looked · ${ui.sinceLastLookCount}")
+                            },
+                            leadingIcon = if (sel) ({
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize))
+                            }) else null,
+                        )
+                    }
                     if (showForYou) {
                         val sel = ui.filter == Filter.INTERESTS
                         FilterChip(
@@ -300,9 +374,9 @@ internal fun FilterContent(
             }
         }
 
-        // 5. GitHub Language filter
+        // GitHub Language filter
         val rawLangs = ui.feed?.langs.orEmpty()
-        val langAvailable = !isShift && !ui.spikes && ui.source == Source.GH && (rawLangs.isNotEmpty() || ui.lang.isNotEmpty())
+        val langAvailable = isGithub && (rawLangs.isNotEmpty() || ui.lang.isNotEmpty())
         if (langAvailable) {
             val langs = if (ui.lang.isEmpty() || rawLangs.any { it.name.equals(ui.lang, ignoreCase = true) }) {
                 rawLangs
@@ -341,8 +415,8 @@ internal fun FilterContent(
             }
         }
 
-        // 6. Topics with counts
-        val topicsAvailable = !isShift && !(ui.spikes && ui.spikesView == SpikesView.WORDS) &&
+        // HN Topics with counts
+        val topicsAvailable = !isGithub && !(isHnSpikes && ui.spikesView == SpikesView.WORDS) &&
             (ui.feed?.topics?.isNotEmpty() == true || ui.topic.isNotEmpty())
         if (topicsAvailable) {
             val topics = ui.feed?.topics.orEmpty().let { list ->
@@ -393,7 +467,7 @@ internal fun FilterContent(
             }
         }
 
-        // 7. Clear read marks (moved from list header into filter sheet)
+        // Clear read marks
         if (ui.seen.isNotEmpty()) {
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
             Row(
@@ -412,7 +486,7 @@ internal fun FilterContent(
             }
         }
 
-        // 8. Feed provenance note (moved from list banner to keep feed clean)
+        // Feed provenance note
         val feedNotice = ui.feed?.notice?.takeIf { it.isNotBlank() }
         if (feedNotice != null) {
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))

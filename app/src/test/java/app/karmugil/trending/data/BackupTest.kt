@@ -2,7 +2,10 @@ package app.karmugil.trending.data
 
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
+import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.Flags
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
@@ -57,7 +60,8 @@ class BackupTest {
             showTrending = false,
             showTrendshift = true,
             showNew = true,
-            showSpikes = false,
+            ghSource = GitHubSourceFilter.TRENDSHIFT,
+            ghSort = GitHubSort.STARS,
             compactCards = false,
             reduceMotion = true,
             swipeActions = false,
@@ -82,6 +86,8 @@ class BackupTest {
         assertFalse(payload.settings.dynamicColor)
         assertEquals(ChartStyle.LINE, payload.settings.chartStyle)
         assertEquals(ChartMethod.MEASURED, payload.settings.chartMethod)
+        assertEquals(GitHubSourceFilter.TRENDSHIFT, payload.settings.ghSource)
+        assertEquals(GitHubSort.STARS, payload.settings.ghSort)
         assertFalse(payload.settings.compactCards)
         assertTrue(payload.settings.reduceMotion)
         assertFalse(payload.settings.swipeActions)
@@ -208,6 +214,145 @@ class BackupTest {
         val payload = (result as Backup.DecodeResult.Ok).payload
         // Missing showMovers defaults cleanly to the new open-by-default setting.
         assertTrue(payload.settings.showMovers)
+    }
+
+    @Test
+    fun decode_migratesRealisticSnapshotsFrom0ac68e7AndCbfe719PreservingAllUserData() {
+        // Realistic saved states from commit 0ac68e7 (showMovers=false, all 5 legacy feeds on)
+        // and commit cbfe719 (showMovers=true, all 5 legacy feeds on), with each feed as last selected.
+        data class LegacySelection(
+            val label: String,
+            val source: String,
+            val ghOfficial: Boolean,
+            val spikes: Boolean,
+            val trendshift: Boolean,
+            val world: Boolean,
+            val mode: String,
+            val expectedFeed: FeedId,
+            val expectedMode: Mode,
+        )
+
+        val selections = listOf(
+            LegacySelection("HN", "hn", false, false, false, false, "hot", FeedId.HN, Mode.HOT),
+            LegacySelection("Trending", "gh", true, false, false, false, "hot", FeedId.GITHUB, Mode.HOT),
+            LegacySelection("Shift", "hn", false, false, true, false, "hot", FeedId.GITHUB, Mode.HOT),
+            LegacySelection("New", "gh", false, false, false, false, "new", FeedId.GITHUB, Mode.NEW),
+            LegacySelection("Spikes", "hn", false, true, false, false, "rising", FeedId.HN, Mode.SPIKES),
+            LegacySelection("World", "hn", false, false, false, true, "hot", FeedId.WORLD, Mode.HOT),
+        )
+
+        for (showMoversFromCommit in listOf(false /* 0ac68e7 */, true /* cbfe719 */)) {
+            for (sel in selections) {
+                val legacyJson = """
+                    {
+                      "format": "trending-backup",
+                      "version": 1,
+                      "exportedAt": 1700000000,
+                      "settings": {
+                        "source": "${sel.source}",
+                        "mode": "${sel.mode}",
+                        "hours": 6,
+                        "themeMode": "black",
+                        "palette": 2,
+                        "dynamicColor": false,
+                        "hideSpam": true,
+                        "chartStyle": "dots",
+                        "chartMethod": "estimate",
+                        "openInApp": true,
+                        "notify": true,
+                        "notifyBreaking": true,
+                        "notifySecurity": true,
+                        "sensitivity": 2,
+                        "intervalMin": 30,
+                        "notifyHn": true,
+                        "notifyGh": true,
+                        "ghOfficial": ${sel.ghOfficial},
+                        "spikes": ${sel.spikes},
+                        "world": ${sel.world},
+                        "trendshift": ${sel.trendshift},
+                        "showWorld": true,
+                        "showHn": true,
+                        "showTrending": true,
+                        "showTrendshift": true,
+                        "showNew": true,
+                        "showSpikes": true,
+                        "compactCards": true,
+                        "reduceMotion": false,
+                        "swipeActions": true,
+                        "showMovers": $showMoversFromCommit
+                      },
+                      "interests": ["rust", "sqlite", "linux"],
+                      "mutes": ["spam.example", "crypto"],
+                      "stack": ["tokio", "openssl"],
+                      "saved": [
+                        {
+                          "id": "hn:1001",
+                          "title": "SQLite WAL internals",
+                          "url": "https://sqlite.org/wal.html",
+                          "talk": "https://news.ycombinator.com/item?id=1001",
+                          "score": 420.0,
+                          "extra": 95.0,
+                          "meta": "alice",
+                          "blurb": "",
+                          "t": 1699999000,
+                          "domain": "sqlite.org",
+                          "savedAt": 1699999500
+                        },
+                        {
+                          "id": "ts:1:77",
+                          "title": "acme/fast-db",
+                          "url": "https://github.com/acme/fast-db",
+                          "score": 5200.0,
+                          "extra": 800.0,
+                          "meta": "Rust",
+                          "blurb": "Fast embedded DB",
+                          "t": 1699998000,
+                          "savedAt": 1699999200
+                        }
+                      ],
+                      "readMarks": ["hn:1001", "gh:trending:acme_fast-db", "repo:acme/fast-db"]
+                    }
+                """.trimIndent()
+
+                val decoded = Backup.decode(legacyJson)
+                assertTrue("Failed decoding ${sel.label}", decoded is Backup.DecodeResult.Ok)
+                val payload = (decoded as Backup.DecodeResult.Ok).payload
+                val merged = Backup.merge(
+                    currentSettings = Settings(onboarded = true),
+                    currentSaved = emptyList(),
+                    payload = payload,
+                )
+
+                // Feed & mode migrated cleanly.
+                assertEquals("Feed for ${sel.label}", sel.expectedFeed, merged.settings.feedId())
+                assertEquals("Mode for ${sel.label}", sel.expectedMode, merged.settings.mode)
+                assertEquals(GitHubSourceFilter.ALL, merged.settings.ghSource)
+
+                // All 5 user data categories completely preserved.
+                assertEquals(listOf("hn:1001", "ts:1:77"), merged.saved.map { it.story.id })
+                assertEquals(listOf("hn:1001", "gh:trending:acme_fast-db", "repo:acme/fast-db"), merged.settings.seen)
+                assertEquals(listOf("spam.example", "crypto"), merged.settings.muted)
+                assertEquals(listOf("rust", "sqlite", "linux"), merged.settings.interests)
+                assertEquals(listOf("tokio", "openssl"), merged.settings.stackDependencies)
+
+                // Alert settings completely preserved.
+                assertTrue(merged.settings.notify)
+                assertTrue(merged.settings.notifyBreaking)
+                assertTrue(merged.settings.notifySecurity)
+                assertTrue(merged.settings.notifyHn)
+                assertTrue(merged.settings.notifyGh)
+                assertEquals(2, merged.settings.sensitivity)
+                assertEquals(30, merged.settings.intervalMin)
+
+                // Existing feeds stayed on (no surprise disables).
+                assertTrue(merged.settings.showHn)
+                assertTrue(merged.settings.showTrending)
+                assertTrue(merged.settings.showTrendshift)
+                assertTrue(merged.settings.showNew)
+                assertTrue(merged.settings.showWorld)
+                assertTrue(merged.settings.onboarded)
+            }
+        }
     }
 
     @Test

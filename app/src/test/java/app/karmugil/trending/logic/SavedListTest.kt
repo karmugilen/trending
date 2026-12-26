@@ -66,6 +66,36 @@ class SavedListTest {
             listOf("gh:2"),
             filterAndSortSaved(items, "", SavedFilter.GITHUB, SavedSort.NEWEST, seen).map { it.story.id },
         )
+        // Cross-source Trendshift repo counts as GitHub and matches canonical repo: read marks.
+        val tsSaved = Saved(
+            story = Story(
+                id = "ts:1:99",
+                title = "Acme/Fast",
+                url = "https://github.com/Acme/Fast",
+                talk = "",
+                score = 1200.0,
+                extra = 300.0,
+                meta = "Rust",
+                blurb = "",
+                t = 100L,
+            ),
+            savedAt = 400L,
+        )
+        val withTs = items + tsSaved
+        assertEquals(
+            listOf("ts:1:99", "gh:2"),
+            filterAndSortSaved(withTs, "", SavedFilter.GITHUB, SavedSort.NEWEST, emptySet()).map { it.story.id },
+        )
+        assertEquals(
+            listOf("gh:2", "hn:3"),
+            filterAndSortSaved(
+                withTs,
+                "",
+                SavedFilter.UNREAD,
+                SavedSort.NEWEST,
+                seen + canonicalSeenToken("acme/fast"),
+            ).map { it.story.id },
+        )
         assertEquals(
             listOf("gh:2"),
             filterAndSortSaved(items, "zig", SavedFilter.ALL, SavedSort.NEWEST, seen).map { it.story.id },

@@ -80,8 +80,7 @@ data class OnboardingResult(
     val showHn: Boolean = true,
     val showTrending: Boolean = true,
     val showTrendshift: Boolean = true,
-    val showNew: Boolean = false,
-    val showSpikes: Boolean = false,
+    val showNew: Boolean = true,
 )
 
 private const val TOTAL_STEPS = 4
@@ -96,23 +95,19 @@ fun OnboardingScreen(
 ) {
     var step by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    // Defaults: HN + Trending + Shift on; others off until chosen.
-    var showWorld by remember { mutableStateOf(false) }
+    // Defaults: HN + GitHub (Trending, Trendshift & New) on; World optional and off.
     var showHn by remember { mutableStateOf(true) }
-    var showTrending by remember { mutableStateOf(true) }
-    var showTrendshift by remember { mutableStateOf(true) }
-    var showNew by remember { mutableStateOf(false) }
-    var showSpikes by remember { mutableStateOf(false) }
+    var showGithub by remember { mutableStateOf(true) }
+    var showWorld by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
     fun finish() {
         val v = FeedVisibility(
-            showWorld = showWorld,
             showHn = showHn,
-            showTrending = showTrending,
-            showTrendshift = showTrendshift,
-            showNew = showNew,
-            showSpikes = showSpikes,
+            showTrending = showGithub,
+            showTrendshift = showGithub,
+            showNew = showGithub,
+            showWorld = showWorld,
         ).withAtLeastOne()
         onFinished(
             OnboardingResult(
@@ -122,7 +117,6 @@ fun OnboardingScreen(
                 showTrending = v.showTrending,
                 showTrendshift = v.showTrendshift,
                 showNew = v.showNew,
-                showSpikes = v.showSpikes,
             ),
         )
     }
@@ -171,18 +165,12 @@ fun OnboardingScreen(
                         },
                     )
                     2 -> FeedsStep(
-                        showWorld = showWorld,
                         showHn = showHn,
-                        showTrending = showTrending,
-                        showTrendshift = showTrendshift,
-                        showNew = showNew,
-                        showSpikes = showSpikes,
-                        onToggleWorld = { showWorld = !showWorld },
+                        showGithub = showGithub,
+                        showWorld = showWorld,
                         onToggleHn = { showHn = !showHn },
-                        onToggleTrending = { showTrending = !showTrending },
-                        onToggleTrendshift = { showTrendshift = !showTrendshift },
-                        onToggleNew = { showNew = !showNew },
-                        onToggleSpikes = { showSpikes = !showSpikes },
+                        onToggleGithub = { showGithub = !showGithub },
+                        onToggleWorld = { showWorld = !showWorld },
                     )
                     else -> GesturesAndNavStep()
                 }
@@ -348,27 +336,18 @@ private fun InterestsStep(
 
 @Composable
 private fun FeedsStep(
-    showWorld: Boolean,
     showHn: Boolean,
-    showTrending: Boolean,
-    showTrendshift: Boolean,
-    showNew: Boolean,
-    showSpikes: Boolean,
-    onToggleWorld: () -> Unit,
+    showGithub: Boolean,
+    showWorld: Boolean,
     onToggleHn: () -> Unit,
-    onToggleTrending: () -> Unit,
-    onToggleTrendshift: () -> Unit,
-    onToggleNew: () -> Unit,
-    onToggleSpikes: () -> Unit,
+    onToggleGithub: () -> Unit,
+    onToggleWorld: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val feeds = listOf(
-        Triple(R.string.onboard_feed_world, R.string.onboard_feed_world_sub, showWorld to onToggleWorld),
         Triple(R.string.onboard_feed_hn, R.string.onboard_feed_hn_sub, showHn to onToggleHn),
-        Triple(R.string.onboard_feed_trending, R.string.onboard_feed_trending_sub, showTrending to onToggleTrending),
-        Triple(R.string.onboard_feed_trendshift, R.string.onboard_feed_trendshift_sub, showTrendshift to onToggleTrendshift),
-        Triple(R.string.onboard_feed_new, R.string.onboard_feed_new_sub, showNew to onToggleNew),
-        Triple(R.string.onboard_feed_spikes, R.string.onboard_feed_spikes_sub, showSpikes to onToggleSpikes),
+        Triple(R.string.onboard_feed_github, R.string.onboard_feed_github_sub, showGithub to onToggleGithub),
+        Triple(R.string.onboard_feed_world, R.string.onboard_feed_world_sub, showWorld to onToggleWorld),
     )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -440,7 +419,7 @@ private fun GesturesAndNavStep() {
             textAlign = TextAlign.Center,
         )
         Text(
-            text = "Quick swipes on cards and four tabs at the bottom.",
+            text = "Quick swipes on cards and three tabs at the bottom.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -565,13 +544,12 @@ private fun GesturesAndNavStep() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         PreviewNavChip(NavIcons.Feed, "Feed", selected = true)
-                        PreviewNavChip(AppIcons.Radar, "Radar", selected = false)
                         PreviewNavChip(AppIcons.BookmarkBorder, "Saved", selected = false)
                         PreviewNavChip(Icons.Filled.Settings, "Settings", selected = false)
                     }
                 }
                 Text(
-                    text = "Feed to browse, Radar to catch up, Saved for later, and Settings to tune feeds, mutes, and backups.",
+                    text = "Feed to browse and catch up, Saved for later, and Settings to tune feeds, mutes, and backups.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

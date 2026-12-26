@@ -21,6 +21,9 @@ import app.karmugil.trending.logic.FeedCatalog
 import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.FeedRefresh
 import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
+import app.karmugil.trending.logic.GitHubSourceTag
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.Source
@@ -29,8 +32,11 @@ import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.Topic
+import app.karmugil.trending.logic.countSinceLastLooked
 import app.karmugil.trending.logic.filterFeed
+import app.karmugil.trending.logic.filterSinceLastLooked
 import app.karmugil.trending.logic.filterWorldFeed
+import app.karmugil.trending.logic.mergeGitHubFeeds
 import app.karmugil.trending.logic.normalizeHours
 import app.karmugil.trending.logic.plainTroubleMessage
 import app.karmugil.trending.notify.AlertCenter
@@ -44,17 +50,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Feed session — depth for download, cache, prefetch, tab memory, and render
- * of the active Source at the [FeedCatalog] seam.
- *
- * The ViewModel is a thin Compose adapter over this module: lifecycle hooks
- * and StateFlow exposure stay there; behaviour lives here (deletion test).
+ * across the 2+1 feed structure:
+ * - [FeedId.HN] (sorts Top / Rising / New / Spikes)
+ * - [FeedId.GITHUB] (non-blocking merge of Trending, Trendshift, and New repos)
+ * - [FeedId.WORLD] (optional Wikipedia feed)
  */
 class FeedSession(
     private val settings: SettingsStore,
@@ -64,8 +72,9 @@ class FeedSession(
     private val scope: CoroutineScope,
     private val ui: MutableStateFlow<TrendingUi>,
     private val tabMemory: HashMap<String, TabMemory> = TabMemoryStore.read(settings.value.tabs),
+    private val sinceLastLookSec: Long = settings.value.lastFeedVisitSec,
     private val onAfterSlotDownload: (slot: String) -> Unit = {},
-    private val onRequestBriefing: () -> Unit = {},
+    private val onCheckStackAdvisory: () -> Unit = {},
 ) {
     private var generation = 0
     private var loadJob: Job? = null
@@ -75,8 +84,10 @@ class FeedSession(
     private val threads = HashMap<String, Pair<Long, List<Story>>>()
     @Volatile private var rawWorldFeed: WorldFeed? = null
     private val rawTrendshiftFeeds = ConcurrentHashMap<Int, Feed>()
+    private val ghFailedSources = ConcurrentHashMap.newKeySet<GitHubSourceTag>()
+    @Volatile private var listScrolledDown: Boolean = false
 
-    /** Last Spikes Words order (lowercase), used to show rank up/down between refreshes. */
+    /** Last HN Spikes Words order (lowercase), used to show rank up/down between refreshes. */
     private var lastSpikesWordOrder: List<String> = emptyList()
 
     private data class RenderInputs(
@@ -84,20 +95,42 @@ class FeedSession(
         val interests: List<String>,
         val sensitivity: Int,
         val muted: List<String>,
+        val showTrending: Boolean,
+        val showTrendshift: Boolean,
+        val showNew: Boolean,
     )
 
     fun bootstrap() {
         scope.launch {
             settings.flow
-                .map { RenderInputs(it.hideSpam, it.interests, it.sensitivity, it.muted) }
+                .map {
+                    RenderInputs(
+                        hideSpam = it.hideSpam,
+                        interests = it.interests,
+                        sensitivity = it.sensitivity,
+                        muted = it.muted,
+                        showTrending = it.showTrending,
+                        showTrendshift = it.showTrendshift,
+                        showNew = it.showNew,
+                    )
+                }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
+                    reconcileGitHubSourceFilter()
                     render()
-                    if (ui.value.feedId.refresh == FeedRefresh.WORLD || ui.value.feedId.refresh == FeedRefresh.TRENDSHIFT) {
-                        onRequestBriefing()
+                    if (ui.value.feedId == FeedId.GITHUB && needsNetwork(FRESH_SEC)) {
+                        refresh(force = false)
                     }
+                    onCheckStackAdvisory()
                 }
+        }
+        scope.launch {
+            settings.flow
+                .map { it.stackDependencies to it.dismissedAdvisories }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { onCheckStackAdvisory() }
         }
         scope.launch {
             settings.flow
@@ -112,11 +145,8 @@ class FeedSession(
                 cache.restoreHistory()
                 when (ui.value.feedId.refresh) {
                     FeedRefresh.WORLD -> restoreWorldCache()
-                    FeedRefresh.TRENDSHIFT -> restoreTrendshiftCache()
-                    else -> {
-                        val cur = ui.value
-                        cache.restore(Slots.key(cur.source, cur.hours, cur.ghOfficial))
-                    }
+                    FeedRefresh.GITHUB -> restoreGitHubCache(ui.value.hours)
+                    FeedRefresh.HN -> cache.restore(Slots.key(Source.HN, Slots.HN_FETCH_HOURS))
                 }
             }
             render(loading = needsNetwork(FRESH_SEC))
@@ -125,31 +155,32 @@ class FeedSession(
                 Slots.ALL_UI.filter { it != Slots.WORLD && it !in tsSlots }
                     .forEach { cache.restore(it) }
                 if (ui.value.feedId.refresh != FeedRefresh.WORLD) restoreWorldCache()
-                if (ui.value.feedId.refresh != FeedRefresh.TRENDSHIFT) {
-                    restoreTrendshiftCache(ui.value.hours)
-                }
+                for (h in Slots.OFFICIAL_WINDOWS) restoreTrendshiftCache(h)
             }
             render()
-            if (needsNetwork(FRESH_SEC)) refresh() else prefetch()
+            onCheckStackAdvisory()
+            if (needsNetwork(FRESH_SEC)) refresh(force = false) else prefetch()
         }
     }
 
-    fun restoreWorldCache() {
+    private fun restoreWorldCache() {
         val raw = cache.loadRaw(Slots.WORLD) ?: return
         val feed = WorldFeedClient.parseCached(raw) ?: return
         rawWorldFeed = feed
-        ui.value = ui.value.copy(worldFeed = filterWorldFeed(feed, settings.value.muted))
     }
 
-    fun restoreTrendshiftCache(hours: Int = ui.value.hours) {
+    private fun restoreTrendshiftCache(hours: Int) {
         val periodHours = TrendshiftPeriod.normalizeHours(hours)
         val raw = cache.loadRaw(TrendshiftFeedClient.cacheSlot(periodHours)) ?: return
         val feed = TrendshiftFeedClient.parseCached(raw, periodHours) ?: return
         rawTrendshiftFeeds[periodHours] = feed
-        if (ui.value.feedId.isTrendshift) {
-            val filtered = filterFeed(feed, settings.value.muted, limit = feed.shown.size.coerceAtLeast(1))
-            ui.value = ui.value.copy(feed = filtered, hours = periodHours)
-        }
+    }
+
+    private fun restoreGitHubCache(hours: Int) {
+        val periodHours = TrendshiftPeriod.normalizeHours(hours)
+        cache.restore(Slots.key(Source.GH, periodHours, official = true))
+        cache.restore(Slots.key(Source.GH, GH_NEW_REPOS_HOURS, official = false))
+        restoreTrendshiftCache(periodHours)
     }
 
     fun onStart() {
@@ -160,7 +191,7 @@ class FeedSession(
                 tick()
             }
         }
-        if (needsNetwork(AUTO_REFRESH_SEC)) refresh()
+        if (needsNetwork(AUTO_REFRESH_SEC)) refresh(force = false)
     }
 
     fun onStop() {
@@ -169,29 +200,26 @@ class FeedSession(
         prefetchJob?.cancel()
     }
 
-    fun selectSource(source: Source) {
-        val id = when (source) {
-            Source.HN -> FeedId.HN
-            Source.GH -> if (ui.value.ghOfficial) FeedId.GH_TRENDING else FeedId.GH_NEW
-        }
-        selectFeed(id)
-    }
-
-    fun selectSpikes() = selectFeed(FeedId.SPIKES)
-    fun selectWorld() = selectFeed(FeedId.WORLD)
-    fun selectTrendshift() = selectFeed(FeedId.TRENDSHIFT)
-
     fun ensureVisibleTab(s: Settings = settings.value) {
         val cur = ui.value
         val next = FeedCatalog.resolveOrFallback(cur.feedId, s.feedVisibility())
-        if (next == cur.feedId) return
-        selectFeed(next)
+        if (next != cur.feedId) {
+            selectFeed(next)
+        } else {
+            reconcileGitHubSourceFilter(s)
+        }
     }
 
-    /**
-     * Switch the top feed tab by [FeedId] at the Source seam.
-     * Remembers hours, mode, filters, topic, and language for each tab.
-     */
+    private fun reconcileGitHubSourceFilter(s: Settings = settings.value) {
+        val cur = ui.value
+        val nextSource = effectiveGitHubSource(cur.ghSource, s)
+        if (nextSource != cur.ghSource) {
+            settings.update { it.copy(ghSource = nextSource) }
+            ui.value = cur.copy(ghSource = nextSource)
+        }
+    }
+
+    /** Switch top feed tab (HN, GitHub, or optional World), remembering per-tab state. */
     fun selectFeed(feedId: FeedId) {
         val cur = ui.value
         if (cur.feedId == feedId) return
@@ -199,39 +227,40 @@ class FeedSession(
         tabMemory[cur.feedId.tabKey] = snapshotTab(cur)
         saveTabs()
 
+        val s = settings.value
         val saved = tabMemory[feedId.tabKey]
-        val spikes = feedId.isSpikes
-        val world = feedId.isWorld
-        val trendshift = feedId.isTrendshift
-        val worldOnly = world
-        val official = feedId.slotOfficial
-        val spikesCreatedWithin = if (spikes) {
-            Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
-        } else {
-            cur.spikesCreatedWithin
-        }
+        val isWorld = feedId.isWorld
+        val isGithub = feedId.isGithub
         val hours = when {
-            worldOnly -> cur.hours
-            trendshift -> TrendshiftPeriod.normalizeHours(saved?.hours ?: TrendshiftPeriod.DAILY.hours)
-            spikes -> spikesCreatedWithin
-            else -> TabMemoryStore.normalizeTabHours(official, saved?.hours ?: cur.hours)
+            isWorld -> cur.hours
+            isGithub -> TrendshiftPeriod.normalizeHours(saved?.hours ?: TrendshiftPeriod.DAILY.hours)
+            else -> TabMemoryStore.normalizeTabHours(false, saved?.hours ?: cur.hours)
         }
         val mode = when {
-            worldOnly || trendshift -> cur.mode
-            spikes -> Mode.RISING
+            isWorld || isGithub -> cur.mode
             else -> saved?.mode ?: cur.mode
         }
         val filter = when {
-            worldOnly || trendshift -> Filter.ALL
-            spikes -> saved?.filter ?: Filter.ALL
-            else -> TabMemoryStore.normalizeTabFilter(official, saved?.filter ?: cur.filter)
+            isWorld -> Filter.ALL
+            else -> TabMemoryStore.normalizeTabFilter(isGithub, saved?.filter ?: Filter.ALL)
         }
-        val topic = if (worldOnly || trendshift) "" else saved?.topic.orEmpty()
-        val lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else ""
-        val spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES
-        val spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL
+        val topic = if (isWorld || isGithub) "" else saved?.topic.orEmpty()
+        val lang = if (isGithub) saved?.lang.orEmpty() else ""
+        val spikesView = if (feedId.isHn && mode == Mode.SPIKES) {
+            saved?.spikesView ?: SpikesView.STORIES
+        } else {
+            SpikesView.STORIES
+        }
+        val spikesCreatedWithin = Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
+        val ghSource = if (isGithub) effectiveGitHubSource(saved?.ghSource ?: s.ghSource, s) else cur.ghSource
+        val ghSort = if (isGithub) saved?.ghSort ?: s.ghSort else cur.ghSort
 
-        settings.update { it.withFeedId(feedId, hours = hours, mode = mode) }
+        ghFailedSources.clear()
+        listScrolledDown = false
+        settings.update {
+            it.withFeedId(feedId, hours = hours, mode = mode)
+                .copy(ghSource = ghSource, ghSort = ghSort)
+        }
         ui.value = cur.copy(
             feedId = feedId,
             hours = hours,
@@ -241,24 +270,30 @@ class FeedSession(
             lang = lang,
             spikesView = spikesView,
             spikesCreatedWithin = spikesCreatedWithin,
-            spikesSource = spikesSource,
+            ghSource = ghSource,
+            ghSort = ghSort,
+            ghPendingUpdate = false,
+            ghPartialNote = null,
             trouble = null,
             olderLoading = false,
             limit = PAGE,
-            query = if (worldOnly || trendshift) "" else cur.query,
-            feed = if (trendshift) null else cur.feed,
+            query = if (isWorld) "" else cur.query,
         )
-        if (trendshift) restoreTrendshiftCache(hours)
         switched()
     }
 
-    fun selectFeedTab(source: Source, ghOfficial: Boolean) {
-        val id = when {
-            source == Source.HN -> FeedId.HN
-            ghOfficial -> FeedId.GH_TRENDING
-            else -> FeedId.GH_NEW
-        }
-        selectFeed(id)
+    fun selectMode(mode: Mode) {
+        val cur = ui.value
+        if (!cur.feedId.isHn || mode == cur.mode) return
+        if (mode != Mode.SPIKES) lastSpikesWordOrder = emptyList()
+        settings.update { it.copy(mode = mode) }
+        ui.value = cur.copy(
+            mode = mode,
+            spikesView = if (mode == Mode.SPIKES) cur.spikesView else SpikesView.STORIES,
+            limit = PAGE,
+        )
+        rememberCurrentTab()
+        render()
     }
 
     fun selectSpikesView(view: SpikesView) {
@@ -272,21 +307,10 @@ class FeedSession(
         val next = Slots.spikesCreatedWithin(hours)
         if (next == ui.value.spikesCreatedWithin) return
         lastSpikesWordOrder = emptyList()
-        settings.update { it.copy(hours = next) }
         ui.value = ui.value.copy(
             spikesCreatedWithin = next,
-            hours = next,
-            trouble = null,
-            olderLoading = false,
             limit = PAGE,
         )
-        rememberCurrentTab()
-        switched()
-    }
-
-    fun selectSpikesSource(source: SpikesSource) {
-        if (!ui.value.spikes || source == ui.value.spikesSource) return
-        ui.value = ui.value.copy(spikesSource = source, limit = PAGE)
         rememberCurrentTab()
         render()
     }
@@ -298,38 +322,62 @@ class FeedSession(
         render()
     }
 
-    fun selectMode(mode: Mode) {
-        if (mode == ui.value.mode) return
-        settings.update { it.copy(mode = mode) }
-        ui.value = ui.value.copy(mode = mode, limit = PAGE)
-        rememberCurrentTab()
-        render()
-    }
-
     fun selectHours(hours: Int) {
         if (hours != 1 && hours != 6 && hours != 12 && hours != 24) return
-        val next = if (ui.value.feedId.isTrendshift) {
+        val cur = ui.value
+        val next = if (cur.feedId.isGithub) {
             TrendshiftPeriod.normalizeHours(hours)
         } else {
             normalizeHours(hours)
         }
-        if (next == ui.value.hours) return
+        if (next == cur.hours) return
+        ghFailedSources.clear()
         settings.update { it.copy(hours = next) }
-        if (ui.value.spikes) lastSpikesWordOrder = emptyList()
-        ui.value = ui.value.copy(
+        ui.value = cur.copy(
             hours = next,
             trouble = null,
             olderLoading = false,
+            ghPendingUpdate = false,
+            ghPartialNote = null,
             limit = PAGE,
-            feed = if (ui.value.feedId.isTrendshift) null else ui.value.feed,
         )
-        if (ui.value.feedId.isTrendshift) restoreTrendshiftCache(next)
         rememberCurrentTab()
         switched()
     }
 
-    fun selectGhOfficial(official: Boolean) {
-        selectFeed(if (official) FeedId.GH_TRENDING else FeedId.GH_NEW)
+    fun selectGitHubSource(source: GitHubSourceFilter) {
+        val cur = ui.value
+        if (!cur.feedId.isGithub) return
+        val next = effectiveGitHubSource(source, settings.value)
+        if (next == cur.ghSource) return
+        settings.update { it.copy(ghSource = next) }
+        ui.value = cur.copy(ghSource = next, ghPendingUpdate = false, limit = PAGE)
+        rememberCurrentTab()
+        render()
+        if (needsNetwork(FRESH_SEC)) refresh(force = false)
+    }
+
+    fun selectGitHubSort(sort: GitHubSort) {
+        val cur = ui.value
+        if (!cur.feedId.isGithub || sort == cur.ghSort) return
+        settings.update { it.copy(ghSort = sort) }
+        ui.value = cur.copy(ghSort = sort, ghPendingUpdate = false, limit = PAGE)
+        rememberCurrentTab()
+        render()
+    }
+
+    fun setListScrolledDown(scrolledDown: Boolean) {
+        val wasScrolledDown = listScrolledDown
+        listScrolledDown = scrolledDown
+        if (wasScrolledDown && !scrolledDown && ui.value.ghPendingUpdate) {
+            applyPendingGitHubUpdate()
+        }
+    }
+
+    fun applyPendingGitHubUpdate() {
+        if (!ui.value.ghPendingUpdate) return
+        ui.value = ui.value.copy(ghPendingUpdate = false)
+        render()
     }
 
     fun setQuery(query: String) {
@@ -339,8 +387,10 @@ class FeedSession(
     }
 
     fun selectFilter(filter: Filter) {
-        if (filter == ui.value.filter) return
-        ui.value = ui.value.copy(filter = filter, limit = PAGE)
+        val cur = ui.value
+        val normalized = TabMemoryStore.normalizeTabFilter(cur.feedId.isGithub, filter)
+        if (normalized == cur.filter) return
+        ui.value = cur.copy(filter = normalized, limit = PAGE)
         rememberCurrentTab()
         render()
     }
@@ -358,7 +408,20 @@ class FeedSession(
     }
 
     fun clearNarrowing() {
-        ui.value = ui.value.copy(filter = Filter.ALL, topic = "", lang = "", limit = PAGE)
+        val cur = ui.value
+        val resetGhSource = if (cur.feedId.isGithub) GitHubSourceFilter.ALL else cur.ghSource
+        val resetGhSort = if (cur.feedId.isGithub) GitHubSort.RANKED else cur.ghSort
+        if (cur.feedId.isGithub) {
+            settings.update { it.copy(ghSource = resetGhSource, ghSort = resetGhSort) }
+        }
+        ui.value = cur.copy(
+            filter = Filter.ALL,
+            topic = "",
+            lang = "",
+            ghSource = resetGhSource,
+            ghSort = resetGhSort,
+            limit = PAGE,
+        )
         rememberCurrentTab()
         render()
     }
@@ -379,7 +442,7 @@ class FeedSession(
         render()
     }
 
-    /** Apply a new seen list and re-render unread counts / filter. */
+    /** Apply a new seen list and re-render unread counts / filters. */
     fun applySeen(next: List<String>) {
         settings.update { it.copy(seen = next) }
         ui.value = ui.value.copy(seen = next)
@@ -397,87 +460,189 @@ class FeedSession(
         val now = nowSec()
         val s = settings.value
         val muted = s.muted
-        val seenSet = if (muted.isEmpty()) emptySet() else cur.seen.toHashSet()
-        // When muting is active, ask core up to its cap so post-filtering still fills pages
-        // and "Show more" counts reflect unmuted rows.
-        val coreLimit = if (muted.isEmpty()) cur.limit else maxOf(cur.limit, CORE_MAX_SHOWN)
-        val options = FeedOptions(
-            hideSpam = s.hideSpam,
-            interests = s.interests,
-            sensitivity = s.sensitivity,
-            query = cur.query,
-            limit = coreLimit,
-            topic = cur.topic,
-            lang = cur.lang,
-            only = cur.filter.flags,
-            seen = cur.seen,
-            unreadOnly = cur.filter == Filter.UNREAD,
-        )
-        val rawFeed = when (cur.feedId.refresh) {
-            FeedRefresh.WORLD -> null
-            FeedRefresh.TRENDSHIFT -> rawTrendshiftFeeds[TrendshiftPeriod.normalizeHours(cur.hours)] ?: cur.feed
-            FeedRefresh.SPIKES -> spikesFeed(cur, now, options)
-            FeedRefresh.SLOT -> TrendingCore.feed(
-                Slots.key(cur.source, cur.hours, cur.ghOfficial),
-                cur.mode,
-                cur.hours,
-                now,
-                options,
-            ) ?: previewFor(cur, now, options)
-        }
-        val feed = rawFeed?.let {
-            val pageLimit = if (cur.feedId.refresh == FeedRefresh.TRENDSHIFT) {
-                it.shown.size.coerceAtLeast(1)
-            } else {
-                cur.limit
+        val seenSet = cur.seen.toHashSet()
+
+        when (cur.feedId.refresh) {
+            FeedRefresh.WORLD -> {
+                val worldFeed = rawWorldFeed?.let { filterWorldFeed(it, muted) }
+                    ?: cur.worldFeed?.let { filterWorldFeed(it, muted) }
+                ui.value = cur.copy(
+                    nowSec = now,
+                    window = TrendingCore.window(now, cur.hours),
+                    loading = loading,
+                    trouble = trouble,
+                    olderLoading = older,
+                    worldFeed = worldFeed,
+                    ghRepoMeta = emptyMap(),
+                    ghPartialNote = null,
+                    ghPendingUpdate = false,
+                    sinceLastLookCount = 0,
+                    spikesWordTrends = emptyList(),
+                )
             }
-            filterFeed(it, muted, pageLimit, seenSet)
-        }
-        val worldFeed = rawWorldFeed?.let { filterWorldFeed(it, muted) }
-            ?: cur.worldFeed?.let { filterWorldFeed(it, muted) }
-        val wordTrends = if (cur.feedId.isSpikes) {
-            rankSpikesWords(feed?.topics.orEmpty())
-        } else {
-            lastSpikesWordOrder = emptyList()
-            emptyList()
-        }
-        ui.value = cur.copy(
-            nowSec = now,
-            window = TrendingCore.window(now, cur.hours),
-            loading = loading,
-            trouble = trouble,
-            olderLoading = older,
-            feed = feed,
-            worldFeed = worldFeed,
-            spikesWordTrends = wordTrends,
-        )
-        if (cur.feedId.refresh != FeedRefresh.WORLD && cur.feedId.refresh != FeedRefresh.TRENDSHIFT) {
-            onRequestBriefing()
+
+            FeedRefresh.GITHUB -> {
+                val periodHours = TrendshiftPeriod.normalizeHours(cur.hours)
+                val ghOpts = FeedOptions(
+                    hideSpam = s.hideSpam,
+                    interests = s.interests,
+                    sensitivity = s.sensitivity,
+                    query = "",
+                    limit = CORE_MAX_SHOWN,
+                    topic = "",
+                    lang = "",
+                    only = 0,
+                    seen = cur.seen,
+                    unreadOnly = false,
+                )
+                val trendingFeed = if (s.showTrending) {
+                    TrendingCore.feed(
+                        Slots.key(Source.GH, periodHours, official = true),
+                        Mode.HOT,
+                        periodHours,
+                        now,
+                        ghOpts,
+                    ) ?: previewGitHubTrending(periodHours, now, ghOpts)
+                } else null
+                val trendshiftFeed = if (s.showTrendshift) rawTrendshiftFeeds[periodHours] else null
+                val newFeed = if (s.showNew) {
+                    TrendingCore.feed(
+                        Slots.key(Source.GH, GH_NEW_REPOS_HOURS, official = false),
+                        Mode.HOT,
+                        GH_NEW_REPOS_HOURS,
+                        now,
+                        ghOpts,
+                    )
+                } else null
+
+                val sourceFilter = effectiveGitHubSource(cur.ghSource, s)
+                val merged = mergeGitHubFeeds(
+                    trending = trendingFeed,
+                    trendshift = trendshiftFeed,
+                    newRepos = newFeed,
+                    sourceFilter = sourceFilter,
+                    sort = cur.ghSort,
+                    lang = cur.lang,
+                    query = cur.query,
+                    filter = cur.filter,
+                    seen = seenSet,
+                    sinceLastLookSec = sinceLastLookSec,
+                    muted = muted,
+                    failedSources = ghFailedSources.toList(),
+                    nowSec = now,
+                    limit = cur.limit,
+                )
+                ui.value = cur.copy(
+                    nowSec = now,
+                    hours = periodHours,
+                    ghSource = sourceFilter,
+                    window = TrendingCore.window(now, periodHours),
+                    loading = loading,
+                    trouble = trouble,
+                    olderLoading = older,
+                    feed = merged?.feed,
+                    ghRepoMeta = merged?.metaById.orEmpty(),
+                    ghPartialNote = merged?.partialFailureNote,
+                    sinceLastLookCount = merged?.sinceLastLookCount ?: 0,
+                    spikesWordTrends = emptyList(),
+                )
+            }
+
+            FeedRefresh.HN -> {
+                val needFullScan = muted.isNotEmpty() || cur.filter == Filter.SINCE_LAST_LOOK || sinceLastLookSec > 0L
+                val coreLimit = if (needFullScan) maxOf(cur.limit, CORE_MAX_SHOWN) else cur.limit
+                val options = FeedOptions(
+                    hideSpam = s.hideSpam,
+                    interests = s.interests,
+                    sensitivity = s.sensitivity,
+                    query = cur.query,
+                    limit = coreLimit,
+                    topic = cur.topic,
+                    lang = "",
+                    only = cur.filter.flags,
+                    seen = cur.seen,
+                    unreadOnly = cur.filter == Filter.UNREAD,
+                )
+                val rawFeed = if (cur.mode == Mode.SPIKES) {
+                    hnSpikesFeed(cur, now, options)
+                } else {
+                    TrendingCore.feed(
+                        Slots.key(Source.HN, cur.hours),
+                        cur.mode,
+                        cur.hours,
+                        now,
+                        options,
+                    )
+                }
+
+                // Compute "Since last looked" count on the un-filtered (by Show) story set
+                // so the chip badge stays consistent regardless of which Show filter is active.
+                val baseForCount = if (sinceLastLookSec > 0L) {
+                    if (cur.filter == Filter.ALL || cur.filter == Filter.SINCE_LAST_LOOK) {
+                        rawFeed
+                    } else {
+                        val baseOpts = options.copy(only = 0, unreadOnly = false, limit = CORE_MAX_SHOWN)
+                        if (cur.mode == Mode.SPIKES) {
+                            hnSpikesFeed(cur, now, baseOpts)
+                        } else {
+                            TrendingCore.feed(Slots.key(Source.HN, cur.hours), cur.mode, cur.hours, now, baseOpts)
+                        }
+                    }
+                } else null
+                val mutedBase = baseForCount?.let { filterFeed(it, muted, CORE_MAX_SHOWN, seenSet) }
+                val sinceCount = if (mutedBase != null && sinceLastLookSec > 0L) {
+                    countSinceLastLooked(mutedBase.shown, sinceLastLookSec, seenSet)
+                } else 0
+
+                val filtered = rawFeed?.let { rf ->
+                    if (cur.filter == Filter.SINCE_LAST_LOOK) {
+                        val afterMute = filterFeed(rf, muted, CORE_MAX_SHOWN, seenSet)
+                        val onlyNew = filterSinceLastLooked(afterMute.shown, sinceLastLookSec, seenSet)
+                        afterMute.copy(
+                            shown = onlyNew.take(cur.limit),
+                            matching = onlyNew.size,
+                        )
+                    } else {
+                        filterFeed(rf, muted, cur.limit, seenSet)
+                    }
+                }
+
+                val wordTrends = if (cur.mode == Mode.SPIKES) {
+                    rankSpikesWords(filtered?.topics.orEmpty())
+                } else {
+                    lastSpikesWordOrder = emptyList()
+                    emptyList()
+                }
+                ui.value = cur.copy(
+                    nowSec = now,
+                    window = TrendingCore.window(now, cur.hours),
+                    loading = loading,
+                    trouble = trouble,
+                    olderLoading = older,
+                    feed = filtered,
+                    ghRepoMeta = emptyMap(),
+                    ghPartialNote = null,
+                    ghPendingUpdate = false,
+                    sinceLastLookCount = sinceCount,
+                    spikesWordTrends = wordTrends,
+                )
+            }
         }
     }
 
     // --- private orchestration ------------------------------------------------
 
     private fun refresh(force: Boolean) {
-        val cur = ui.value
-        when (cur.feedId.refresh) {
-            FeedRefresh.WORLD -> {
-                refreshWorld(force)
-                return
-            }
-            FeedRefresh.TRENDSHIFT -> {
-                refreshTrendshift(force)
-                return
-            }
-            FeedRefresh.SPIKES -> {
-                refreshSpikes(force)
-                return
-            }
-            FeedRefresh.SLOT -> Unit
+        when (ui.value.feedId.refresh) {
+            FeedRefresh.WORLD -> refreshWorld(force)
+            FeedRefresh.GITHUB -> refreshGitHub(force)
+            FeedRefresh.HN -> refreshHn(force)
         }
-        val source = cur.source
-        val hours = cur.hours
-        val slot = Slots.key(source, hours, cur.ghOfficial)
+    }
+
+    private fun refreshHn(force: Boolean) {
+        val cur = ui.value
+        val slot = Slots.key(Source.HN, cur.hours)
         if (!force && loadJob?.isActive == true && loadingSlot == slot) return
         loadJob?.cancel()
         val gen = ++generation
@@ -485,7 +650,7 @@ class FeedSession(
         loadJob = scope.launch {
             render(loading = true, trouble = null, older = false)
             try {
-                download(source, hours) { gen == generation }
+                downloadHn { gen == generation }
                 if (gen != generation) return@launch
                 render(loading = false, trouble = null, older = false)
                 afterDownload(slot)
@@ -494,50 +659,139 @@ class FeedSession(
                 throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
-                render(loading = false, trouble = troubleFor(source, e), older = false)
+                render(loading = false, trouble = troubleFor(Source.HN, e), older = false)
             }
         }
     }
 
-    private fun refreshTrendshift(force: Boolean) {
-        val hours = TrendshiftPeriod.normalizeHours(ui.value.hours)
-        val slot = TrendshiftFeedClient.cacheSlot(hours)
-        if (!force && loadJob?.isActive == true && loadingSlot == slot) return
-        val cached = rawTrendshiftFeeds[hours] ?: ui.value.feed
-        val period = TrendshiftPeriod.fromHours(hours)
-        if (!force &&
-            ui.value.feedId.isTrendshift &&
-            cached != null &&
-            cached.notice?.contains(period.label, ignoreCase = true) == true &&
-            nowSec() - cached.fetched <= FRESH_SEC
-        ) {
+    /**
+     * Non-blocking parallel refresh across enabled GitHub sources (Trending, Trendshift, New).
+     * Each source renders immediately as it arrives unless the user is scrolled down with
+     * cards already on screen — in which case [TrendingUi.ghPendingUpdate] is raised so the
+     * list never jumps mid-scroll.
+     */
+    private fun refreshGitHub(force: Boolean) {
+        val cur = ui.value
+        val s = settings.value
+        val periodHours = TrendshiftPeriod.normalizeHours(cur.hours)
+        val slotTag = "gh:$periodHours"
+        if (!force && loadJob?.isActive == true && loadingSlot == slotTag) return
+
+        val sourceFilter = effectiveGitHubSource(cur.ghSource, s)
+        val wantTrending = s.showTrending &&
+            (sourceFilter == GitHubSourceFilter.ALL || sourceFilter == GitHubSourceFilter.TRENDING)
+        val wantTrendshift = s.showTrendshift &&
+            (sourceFilter == GitHubSourceFilter.ALL || sourceFilter == GitHubSourceFilter.TRENDSHIFT)
+        val wantNew = s.showNew &&
+            (sourceFilter == GitHubSourceFilter.ALL || sourceFilter == GitHubSourceFilter.NEW)
+
+        val needTrending = wantTrending && (force || slotNeedsNetwork(Source.GH, periodHours, FRESH_SEC, official = true))
+        val needTrendshift = wantTrendshift && (force || trendshiftNeedsNetwork(periodHours, FRESH_SEC))
+        val needNew = wantNew && (force || slotNeedsNetwork(Source.GH, GH_NEW_REPOS_HOURS, FRESH_SEC, official = false))
+
+        if (!needTrending && !needTrendshift && !needNew) {
             render(loading = false, trouble = null, older = false)
             return
         }
+
         loadJob?.cancel()
         val gen = ++generation
-        loadingSlot = slot
+        loadingSlot = slotTag
+        if (force) {
+            ghFailedSources.clear()
+            ui.value = ui.value.copy(ghPendingUpdate = false)
+        } else {
+            if (needTrending) ghFailedSources.remove(GitHubSourceTag.TRENDING)
+            if (needTrendshift) ghFailedSources.remove(GitHubSourceTag.TRENDSHIFT)
+            if (needNew) ghFailedSources.remove(GitHubSourceTag.NEW)
+        }
+
         loadJob = scope.launch {
             render(loading = true, trouble = null, older = false)
-            try {
-                val now = nowSec()
-                val raw = withContext(Dispatchers.IO) { TrendshiftFeedClient.fetchRaw(client, hours) }
-                if (gen != generation) return@launch
-                val feed = TrendshiftFeedClient.parse(raw, now, hours)
-                withContext(Dispatchers.IO) {
-                    cache.saveRaw(slot, TrendshiftFeedClient.wrapForCache(raw, now, hours))
+            val tasks = mutableListOf<suspend () -> Unit>()
+            val errors = ConcurrentHashMap<GitHubSourceTag, String>()
+
+            if (needTrending) {
+                tasks.add {
+                    val slot = Slots.key(Source.GH, periodHours, official = true)
+                    try {
+                        downloadGitHub(periodHours, official = true)
+                        ghFailedSources.remove(GitHubSourceTag.TRENDING)
+                        afterDownload(slot)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ghFailedSources.add(GitHubSourceTag.TRENDING)
+                        errors[GitHubSourceTag.TRENDING] = troubleFor(Source.GH, e)
+                    }
                 }
-                if (gen != generation) return@launch
-                rawTrendshiftFeeds[hours] = feed
-                ui.value = ui.value.copy(hours = hours)
-                render(loading = false, trouble = null, older = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen != generation) return@launch
-                val status = e as? HttpStatusException
-                val msg = plainTroubleMessage("Trendshift", status?.code, status?.retryAfterSec)
+            }
+            if (needTrendshift) {
+                tasks.add {
+                    val slot = TrendshiftFeedClient.cacheSlot(periodHours)
+                    try {
+                        val now = nowSec()
+                        val raw = withContext(Dispatchers.IO) { TrendshiftFeedClient.fetchRaw(client, periodHours) }
+                        val feed = TrendshiftFeedClient.parse(raw, now, periodHours)
+                        withContext(Dispatchers.IO) {
+                            cache.saveRaw(slot, TrendshiftFeedClient.wrapForCache(raw, now, periodHours))
+                        }
+                        rawTrendshiftFeeds[periodHours] = feed
+                        ghFailedSources.remove(GitHubSourceTag.TRENDSHIFT)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ghFailedSources.add(GitHubSourceTag.TRENDSHIFT)
+                        val status = e as? HttpStatusException
+                        errors[GitHubSourceTag.TRENDSHIFT] =
+                            plainTroubleMessage("Trendshift", status?.code, status?.retryAfterSec)
+                    }
+                }
+            }
+            if (needNew) {
+                tasks.add {
+                    val slot = Slots.key(Source.GH, GH_NEW_REPOS_HOURS, official = false)
+                    try {
+                        downloadGitHub(GH_NEW_REPOS_HOURS, official = false)
+                        ghFailedSources.remove(GitHubSourceTag.NEW)
+                        afterDownload(slot)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ghFailedSources.add(GitHubSourceTag.NEW)
+                        errors[GitHubSourceTag.NEW] = troubleFor(Source.GH, e)
+                    }
+                }
+            }
+
+            val remaining = AtomicInteger(tasks.size)
+            val jobs = tasks.map { block ->
+                launch child@{
+                    block()
+                    val left = remaining.decrementAndGet()
+                    if (gen != generation) return@child
+                    val stillLoading = left > 0
+                    val hasShown = !ui.value.feed?.shown.isNullOrEmpty()
+                    if (!force && listScrolledDown && hasShown) {
+                        ui.value = ui.value.copy(loading = stillLoading, ghPendingUpdate = true)
+                    } else {
+                        render(loading = stillLoading, trouble = null, older = false)
+                    }
+                }
+            }
+            jobs.joinAll()
+            if (gen != generation) return@launch
+
+            val hasShown = !ui.value.feed?.shown.isNullOrEmpty()
+            val allFailed = errors.size == tasks.size && !hasShown
+            if (allFailed) {
+                val msg = errors.values.firstOrNull() ?: plainTroubleMessage("GitHub", null, null)
                 render(loading = false, trouble = msg, older = false)
+            } else if (!force && listScrolledDown && hasShown && ui.value.ghPendingUpdate) {
+                ui.value = ui.value.copy(loading = false)
+            } else {
+                render(loading = false, trouble = null, older = false)
+                prefetch()
             }
         }
     }
@@ -576,122 +830,84 @@ class FeedSession(
         }
     }
 
-    private fun refreshSpikes(force: Boolean) {
-        val cur = ui.value
-        val plan = Slots.spikes(cur.spikesCreatedWithin)
-        if (!force && loadJob?.isActive == true && loadingSlot == "spikes") return
-        loadJob?.cancel()
-        val gen = ++generation
-        loadingSlot = "spikes"
-        loadJob = scope.launch {
-            render(loading = true, trouble = null, older = false)
-            var lastError: Exception? = null
-            suspend fun one(source: Source, hours: Int, official: Boolean) {
-                if (gen != generation) return
-                val slot = Slots.key(source, hours, official)
-                if (!force && !slotNeedsNetwork(source, hours, FRESH_SEC, official = official)) return
-                try {
-                    download(source, hours, official = official, onScreen = { gen == generation })
-                    afterDownload(slot)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                }
-            }
-            try {
-                for (slot in plan.fetches) one(slot.source, slot.hours, slot.official)
-                if (gen != generation) return@launch
-                render(loading = false, trouble = lastError?.let { troubleFor(Source.HN, it) }, older = false)
-                prefetch()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen != generation) return@launch
-                render(loading = false, trouble = troubleFor(Source.HN, e), older = false)
-            }
-        }
-    }
-
     private fun switched() {
-        val slot = Slots.key(ui.value.source, ui.value.hours, ui.value.ghOfficial)
-        val busy = loadJob?.isActive == true && loadingSlot == slot
-        render(loading = busy || needsNetwork(FRESH_SEC), trouble = null, older = false)
-        if (needsNetwork(FRESH_SEC)) refresh(force = false)
+        val cur = ui.value
+        val activeSlot = when (cur.feedId.refresh) {
+            FeedRefresh.WORLD -> Slots.WORLD
+            FeedRefresh.GITHUB -> "gh:${TrendshiftPeriod.normalizeHours(cur.hours)}"
+            FeedRefresh.HN -> Slots.key(Source.HN, cur.hours)
+        }
+        val busy = loadJob?.isActive == true && loadingSlot == activeSlot
+        val stale = needsNetwork(FRESH_SEC)
+        render(loading = busy || stale, trouble = null, older = false)
+        if (stale) refresh(force = false)
     }
 
     private fun prefetch() {
         if (prefetchJob?.isActive == true) return
         prefetchJob = scope.launch {
-            for ((source, hours, official) in Slots.PREFETCH) {
-                val slot = Slots.key(source, hours, official)
+            val s = settings.value
+            val plan = buildList {
+                if (s.showHn) add(Slots.PREFETCH.first())
+                if (s.showTrending) {
+                    Slots.OFFICIAL_WINDOWS.forEach { add(app.karmugil.trending.logic.Slot(Source.GH, it, official = true)) }
+                }
+                if (s.showNew) {
+                    add(app.karmugil.trending.logic.Slot(Source.GH, GH_NEW_REPOS_HOURS, official = false))
+                }
+            }
+            for (slotObj in plan) {
+                val slot = slotObj.key
                 if (slot == loadingSlot && loadJob?.isActive == true) continue
-                if (!slotNeedsNetwork(source, hours, PREFETCH_MAX_AGE_SEC, official)) continue
+                if (!slotNeedsNetwork(slotObj.source, slotObj.hours, PREFETCH_MAX_AGE_SEC, slotObj.official)) continue
                 try {
-                    download(source, hours, official = official, onScreen = { false })
+                    if (slotObj.source == Source.HN) {
+                        downloadHn { false }
+                    } else {
+                        downloadGitHub(slotObj.hours, official = slotObj.official)
+                    }
                     afterDownload(slot)
                     val cur = ui.value
-                    if (cur.spikes || Slots.key(cur.source, cur.hours, cur.ghOfficial) == slot) render()
+                    if (cur.feedId == FeedId.HN && slotObj.source == Source.HN) {
+                        render()
+                    } else if (cur.feedId == FeedId.GITHUB && slotObj.source == Source.GH) {
+                        if (listScrolledDown && !cur.feed?.shown.isNullOrEmpty()) {
+                            ui.value = cur.copy(ghPendingUpdate = true)
+                        } else {
+                            render()
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // A Search 403 means the minute is spent. More GitHub calls only extend it.
-                    if (source == Source.GH && e is HttpStatusException && (e.code == 403 || e.code == 429)) break
+                    if (slotObj.source == Source.GH && e is HttpStatusException && (e.code == 403 || e.code == 429)) break
                 }
                 delay(PREFETCH_GAP_MS)
             }
         }
     }
 
-    private suspend fun download(
-        source: Source,
-        hours: Int,
-        official: Boolean = settings.value.ghOfficial,
-        onScreen: () -> Boolean,
-    ) {
-        val slot = Slots.key(source, hours, official)
-        // Today/Week/Month Trending chips map to day/week/month Search lookbacks.
-        // Raw second math — do not use window_for (it only accepts 1/6/12/24h).
-        val origin = if (source == Source.GH && official) {
+    private suspend fun downloadGitHub(hours: Int, official: Boolean) {
+        val slot = Slots.key(Source.GH, hours, official)
+        val origin = if (official) {
             nowSec() - Slots.engagementLookbackHours(hours).toLong() * 3600L
         } else {
-            TrendingCore.window(nowSec(), Slots.fetchHours(source, hours)).origin
+            TrendingCore.window(nowSec(), hours).origin
         }
-        if (source == Source.GH) {
-            // Engagement-only Trending: never fetch frozen github.com/trending HTML.
-            // Rising Search (recently pushed) fills the Trending slot; New Repos
-            // companion is always warmed so core can merge breakouts on device.
-            val url = if (official) {
-                TrendingCore.ghUrl(GhQuery.RISING, origin)
-            } else {
-                TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
-            }
-            val page = client.fetch(url)
-            withContext(Dispatchers.Default) {
-                TrendingCore.ingest(slot, Source.GH, origin, nowSec(), page, append = false)
-            }
-            if (official) {
-                // Always keep the 24h New Repos slot warm for engagement merge.
-                val newHours = 24
-                val newSlot = Slots.key(Source.GH, newHours, official = false)
-                val newOrigin = TrendingCore.window(nowSec(), newHours).origin
-                try {
-                    if (slotNeedsNetwork(Source.GH, newHours, FRESH_SEC, official = false)) {
-                        val newUrl = TrendingCore.ghUrl(GhQuery.NEW_REPOS, newOrigin)
-                        val newPage = client.fetch(newUrl)
-                        withContext(Dispatchers.Default) {
-                            TrendingCore.ingest(newSlot, Source.GH, newOrigin, nowSec(), newPage, append = false)
-                        }
-                        afterDownload(newSlot)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // New fill is best-effort; rising list still renders.
-                }
-            }
-            return
+        val url = if (official) {
+            TrendingCore.ghUrl(GhQuery.RISING, origin)
+        } else {
+            TrendingCore.ghUrl(GhQuery.NEW_REPOS, origin)
         }
+        val page = client.fetch(url)
+        withContext(Dispatchers.Default) {
+            TrendingCore.ingest(slot, Source.GH, origin, nowSec(), page, append = false)
+        }
+    }
+
+    private suspend fun downloadHn(onScreen: () -> Boolean) {
+        val slot = Slots.key(Source.HN, Slots.HN_FETCH_HOURS)
+        val origin = TrendingCore.window(nowSec(), Slots.HN_FETCH_HOURS).origin
         val page0 = client.fetch(TrendingCore.hnUrl(origin))
         var chunk = withContext(Dispatchers.Default) {
             TrendingCore.ingest(slot, Source.HN, origin, nowSec(), page0, append = false)
@@ -728,29 +944,46 @@ class FeedSession(
 
     private fun needsNetwork(maxAgeSec: Long): Boolean {
         val cur = ui.value
+        val s = settings.value
         return when (cur.feedId.refresh) {
             FeedRefresh.WORLD -> {
-                val feed = cur.worldFeed ?: return true
+                val feed = rawWorldFeed ?: cur.worldFeed ?: return true
                 nowSec() - feed.fetched > maxAgeSec
             }
-            FeedRefresh.TRENDSHIFT -> {
-                val feed = cur.feed ?: return true
-                nowSec() - feed.fetched > maxAgeSec
+            FeedRefresh.GITHUB -> {
+                val periodHours = TrendshiftPeriod.normalizeHours(cur.hours)
+                val sf = effectiveGitHubSource(cur.ghSource, s)
+                val needTrending = s.showTrending &&
+                    (sf == GitHubSourceFilter.ALL || sf == GitHubSourceFilter.TRENDING) &&
+                    slotNeedsNetwork(Source.GH, periodHours, maxAgeSec, official = true)
+                val needTrendshift = s.showTrendshift &&
+                    (sf == GitHubSourceFilter.ALL || sf == GitHubSourceFilter.TRENDSHIFT) &&
+                    trendshiftNeedsNetwork(periodHours, maxAgeSec)
+                val needNew = s.showNew &&
+                    (sf == GitHubSourceFilter.ALL || sf == GitHubSourceFilter.NEW) &&
+                    slotNeedsNetwork(Source.GH, GH_NEW_REPOS_HOURS, maxAgeSec, official = false)
+                needTrending || needTrendshift || needNew
             }
-            FeedRefresh.SPIKES -> Slots.spikes(cur.spikesCreatedWithin).fetches
-                .any { slotNeedsNetwork(it.source, it.hours, maxAgeSec, official = it.official) }
-            FeedRefresh.SLOT -> slotNeedsNetwork(cur.source, cur.hours, maxAgeSec, official = cur.ghOfficial)
+            FeedRefresh.HN -> slotNeedsNetwork(Source.HN, cur.hours, maxAgeSec, official = false)
         }
+    }
+
+    private fun trendshiftNeedsNetwork(periodHours: Int, maxAgeSec: Long): Boolean {
+        val cached = rawTrendshiftFeeds[periodHours] ?: return true
+        return nowSec() - cached.fetched > maxAgeSec
     }
 
     private fun slotNeedsNetwork(
         source: Source,
         hours: Int,
         maxAgeSec: Long,
-        official: Boolean = settings.value.ghOfficial,
+        official: Boolean = false,
     ): Boolean {
         val info = TrendingCore.slotInfo(Slots.key(source, hours, official)) ?: return true
         val now = nowSec()
+        if (source == Source.GH && official) {
+            return now - info.fetched > maxAgeSec
+        }
         return info.origin != TrendingCore.window(now, Slots.fetchHours(source, hours)).origin ||
             now - info.fetched > maxAgeSec
     }
@@ -777,32 +1010,34 @@ class FeedSession(
             val rank = i + 1
             val key = topic.word.lowercase()
             val prev = previous[key]
-            val move = when {
-                prev == null -> null
-                else -> prev - rank
-            }
+            val move = if (prev == null) null else prev - rank
             SpikesWordTrend(topic = topic, rank = rank, move = move)
         }
         lastSpikesWordOrder = topics.map { it.word.lowercase() }
         return trends
     }
 
-    private fun spikesFeed(cur: TrendingUi, now: Long, options: FeedOptions): Feed? {
+    private fun hnSpikesFeed(cur: TrendingUi, now: Long, options: FeedOptions): Feed? {
         val plan = Slots.spikes(cur.spikesCreatedWithin)
         val request = SpikesRequest(
             hn = SpikesInput(plan.hn.slots, plan.hn.hours),
-            trending = SpikesInput(plan.trending.slots, plan.trending.hours),
-            newRepos = SpikesInput(plan.newRepos.slots, plan.newRepos.hours),
+            trending = SpikesInput(emptyList(), plan.trending.hours),
+            newRepos = SpikesInput(emptyList(), plan.newRepos.hours),
             createdWithin = plan.createdWithin,
-            source = cur.spikesSource,
+            source = SpikesSource.HN,
         )
         return TrendingCore.spikes(request, now, options)
     }
 
-    private fun previewFor(cur: TrendingUi, now: Long, options: FeedOptions): Feed? {
-        if (cur.source != Source.GH) return null
-        return Slots.previewKeys(cur.hours, cur.ghOfficial)
-            .firstNotNullOfOrNull { TrendingCore.feed(it, cur.mode, cur.hours, now, options) }
+    private fun previewGitHubTrending(periodHours: Int, now: Long, options: FeedOptions): Feed? =
+        Slots.previewKeys(periodHours, official = true)
+            .firstNotNullOfOrNull { TrendingCore.feed(it, Mode.HOT, periodHours, now, options) }
+
+    private fun effectiveGitHubSource(requested: GitHubSourceFilter, s: Settings): GitHubSourceFilter = when (requested) {
+        GitHubSourceFilter.TRENDING -> if (s.showTrending) requested else GitHubSourceFilter.ALL
+        GitHubSourceFilter.TRENDSHIFT -> if (s.showTrendshift) requested else GitHubSourceFilter.ALL
+        GitHubSourceFilter.NEW -> if (s.showNew) requested else GitHubSourceFilter.ALL
+        GitHubSourceFilter.ALL -> GitHubSourceFilter.ALL
     }
 
     private fun saveTabs() {
@@ -823,7 +1058,8 @@ class FeedSession(
         lang = cur.lang,
         spikesView = cur.spikesView,
         spikesCreatedWithin = cur.spikesCreatedWithin,
-        spikesSource = cur.spikesSource,
+        ghSource = cur.ghSource,
+        ghSort = cur.ghSort,
     )
 
     private fun nowSec(): Long = System.currentTimeMillis() / 1000
@@ -840,6 +1076,7 @@ class FeedSession(
         /** Mirrors SHOWN_MAX in core/src/lib.rs. */
         const val CORE_MAX_SHOWN = 300
         const val THREADS_TTL_SEC = 10 * 60L
+        const val GH_NEW_REPOS_HOURS = 24
 
         /**
          * Cold-start UI from Settings + already-read tab memory (Source seam).
@@ -848,6 +1085,7 @@ class FeedSession(
         fun coldStartUi(
             s: Settings,
             tabMemory: Map<String, TabMemory>,
+            sinceLastLookSec: Long = s.lastFeedVisitSec,
             nowSec: Long = System.currentTimeMillis() / 1000L,
             window: BucketWindow? = null,
         ): TrendingUi {
@@ -859,19 +1097,17 @@ class FeedSession(
                 ghOfficial = s.ghOfficial,
             )
             val feedId = FeedCatalog.resolveOrFallback(preferred, s.feedVisibility())
-            val spikes = feedId.isSpikes
-            val world = feedId.isWorld
-            val trendshift = feedId.isTrendshift
+            val isWorld = feedId.isWorld
+            val isGithub = feedId.isGithub
             val saved = tabMemory[feedId.tabKey]
             val hours = when {
-                spikes -> Slots.spikesCreatedWithin(s.hours)
-                trendshift -> TrendshiftPeriod.normalizeHours(
-                    saved?.hours ?: if (s.trendshift) s.hours else TrendshiftPeriod.DAILY.hours,
-                )
-                else -> s.hours
+                isGithub -> TrendshiftPeriod.normalizeHours(saved?.hours ?: TrendshiftPeriod.DAILY.hours)
+                else -> normalizeHours(saved?.hours ?: s.hours)
             }
-            val mode = if (spikes) Mode.RISING else s.mode
-            val official = feedId.slotOfficial
+            val mode = if (feedId.isHn) saved?.mode ?: s.mode else s.mode
+            val ghSource = saved?.ghSource ?: s.ghSource
+            val ghSort = saved?.ghSort ?: s.ghSort
+            val spikesCreatedWithin = Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: 24)
             return TrendingUi(
                 feedId = feedId,
                 mode = mode,
@@ -886,15 +1122,21 @@ class FeedSession(
                 query = "",
                 limit = PAGE,
                 worldFeed = null,
-                spikesCreatedWithin = if (spikes) hours else saved?.spikesCreatedWithin ?: 24,
-                filter = if (spikes || world || trendshift) {
+                spikesCreatedWithin = spikesCreatedWithin,
+                filter = if (isWorld) {
                     Filter.ALL
                 } else {
-                    TabMemoryStore.normalizeTabFilter(official, saved?.filter ?: Filter.ALL)
+                    TabMemoryStore.normalizeTabFilter(isGithub, saved?.filter ?: Filter.ALL)
                 },
-                lang = if (feedId.slotSource == Source.GH) saved?.lang.orEmpty() else "",
-                spikesView = if (spikes) saved?.spikesView ?: SpikesView.STORIES else SpikesView.STORIES,
-                spikesSource = if (spikes) saved?.spikesSource ?: SpikesSource.ALL else SpikesSource.ALL,
+                lang = if (isGithub) saved?.lang.orEmpty() else "",
+                spikesView = if (feedId.isHn && mode == Mode.SPIKES) {
+                    saved?.spikesView ?: SpikesView.STORIES
+                } else {
+                    SpikesView.STORIES
+                },
+                ghSource = ghSource,
+                ghSort = ghSort,
+                sinceLastLookSec = sinceLastLookSec,
             )
         }
     }

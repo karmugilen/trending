@@ -43,6 +43,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,14 +65,16 @@ import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.FeedSummary
 import app.karmugil.trending.logic.FeedVisibility
 import app.karmugil.trending.logic.Filter
+import app.karmugil.trending.logic.GitHubSort
+import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
-import app.karmugil.trending.logic.Source
-import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.feedSummary
+import app.karmugil.trending.logic.isRepoRead
+import app.karmugil.trending.logic.isRepoSaved
 import app.karmugil.trending.logic.maxListGainForEstimates
 import app.karmugil.trending.logic.readProgress
 import app.karmugil.trending.ui.feed.CatchUpRow
@@ -83,9 +86,12 @@ import app.karmugil.trending.ui.feed.FeedTopBar
 import app.karmugil.trending.ui.feed.FilterContent
 import app.karmugil.trending.ui.feed.FilterSheet
 import app.karmugil.trending.ui.feed.FirstLoadScene
+import app.karmugil.trending.ui.feed.PartialSourceNote
+import app.karmugil.trending.ui.feed.PendingUpdatePill
 import app.karmugil.trending.ui.feed.ScrollToTopButton
 import app.karmugil.trending.ui.feed.SpikesWordRow
 import app.karmugil.trending.ui.feed.SpikesWordsEmpty
+import app.karmugil.trending.ui.feed.StackAdvisoryCard
 import app.karmugil.trending.ui.feed.StoryCard
 import app.karmugil.trending.ui.feed.StorySheet
 import app.karmugil.trending.ui.feed.TroubleBanner
@@ -95,7 +101,6 @@ import kotlinx.coroutines.launch
 
 /** Everything the feed screen can ask for. */
 class TrendingActions(
-    val onSource: (Source) -> Unit,
     val onMode: (Mode) -> Unit,
     val onHours: (Int) -> Unit,
     val onRefresh: () -> Unit,
@@ -114,18 +119,24 @@ class TrendingActions(
     val onTopic: (String) -> Unit,
     val onLang: (String) -> Unit,
     val onClearNarrowing: () -> Unit,
-    val onRadar: () -> Unit,
-    val onGhOfficial: (Boolean) -> Unit = {},
-    /** Switch top tab by [FeedId] at the Source seam. */
+    /** Switch top tab by [FeedId] (HN, GitHub, optional World). */
     val onFeed: (FeedId) -> Unit = {},
-    /** Spikes tab: stories vs trending words. */
+    /** HN Spikes sort: stories vs trending words. */
     val onSpikesView: (SpikesView) -> Unit = {},
-    /** Pick a trending word: filter spikes stories by it. */
+    /** Pick a trending word: filter HN Spikes stories by it. */
     val onSpikesWord: (String) -> Unit = {},
-    /** Spikes: created-within window (6 / 12 / 24 hours). */
+    /** HN Spikes sort: created-within window (6 / 12 / 24 hours). */
     val onSpikesCreatedWithin: (Int) -> Unit = {},
-    /** Spikes: All / HN / Trending / New. */
-    val onSpikesSource: (SpikesSource) -> Unit = {},
+    /** Unified GitHub tab: source filter (All / Trending / Trendshift / New). */
+    val onGitHubSource: (GitHubSourceFilter) -> Unit = {},
+    /** Unified GitHub tab: sort order (Best rank / Most stars / Newest). */
+    val onGitHubSort: (GitHubSort) -> Unit = {},
+    /** Dismiss the top-of-feed stack security advisory card. */
+    val onDismissAdvisory: (String) -> Unit = {},
+    /** Report whether the feed list is scrolled down so GitHub merges never jump mid-scroll. */
+    val onScrolledDownChange: (Boolean) -> Unit = {},
+    /** Apply a deferred GitHub source update on demand. */
+    val onApplyPendingGitHubUpdate: () -> Unit = {},
     /** Returns true when the story is now saved. */
     val onToggleSaved: (Story) -> Boolean,
     val onSaved: () -> Unit,
@@ -148,6 +159,7 @@ fun TrendingScreen(
     chartStyle: ChartStyle = ChartStyle.DOTS,
     chartMethod: ChartMethod = ChartMethod.ESTIMATE,
     saved: Set<String>,
+    savedRepoKeys: Set<String> = emptySet(),
     hasInterests: Boolean,
     interests: List<String> = emptyList(),
     /** Which top tabs Settings allows — Source seam visibility. */
@@ -192,10 +204,17 @@ fun TrendingScreen(
         }
     }
 
+    val scrolledDown by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 1 }
+    }
+    LaunchedEffect(scrolledDown) {
+        actions.onScrolledDownChange(scrolledDown)
+    }
+
     val seen = remember(ui.seen) { ui.seen.toHashSet() }
     val summary = remember(
         ui.feedId, ui.hours, ui.mode, ui.filter, ui.topic, ui.lang,
-        ui.spikesCreatedWithin, ui.spikesSource, ui.spikesView,
+        ui.spikesCreatedWithin, ui.spikesView, ui.ghSource, ui.ghSort,
     ) {
         feedSummary(
             feedId = ui.feedId,
@@ -205,8 +224,9 @@ fun TrendingScreen(
             topic = ui.topic,
             lang = ui.lang,
             spikesCreatedWithin = ui.spikesCreatedWithin,
-            spikesSource = ui.spikesSource,
             spikesView = ui.spikesView,
+            ghSource = ui.ghSource,
+            ghSort = ui.ghSort,
         )
     }
 
@@ -256,7 +276,8 @@ fun TrendingScreen(
         Unit
     }
     val toggleReadWithUndo = { story: Story ->
-        val wasRead = story.id in seen
+        val meta = ui.ghRepoMeta[story.id]
+        val wasRead = isRepoRead(story, seen, meta?.aliasIds.orEmpty())
         if (wasRead) actions.onMarkUnseen(story.id) else actions.onMarkSeen(story.id)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
@@ -304,8 +325,10 @@ fun TrendingScreen(
         focusStoryId = null
     }
     LaunchedEffect(ui.feedId) {
-        if (ui.world) showFilters = false
-        if (ui.world || ui.feedId.isTrendshift) searching = false
+        if (ui.world) {
+            showFilters = false
+            searching = false
+        }
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -331,6 +354,7 @@ fun TrendingScreen(
             onClearSearch = closeSearch,
             onRetry = { buzz(); actions.onRefresh() },
             saved = saved,
+            savedRepoKeys = savedRepoKeys,
             chartStyle = chartStyle,
             chartMethod = chartMethod,
             onToggleSaved = toggleSaved,
@@ -380,7 +404,7 @@ fun TrendingScreen(
     }
 
     // Switching feeds, sort or time window starts back at the top without wiping scroll state on tab return or rotation.
-    val feedScrollKey = "${ui.feedId.name}:${ui.mode.name}:${ui.hours}:${ui.spikesView.name}"
+    val feedScrollKey = "${ui.feedId.name}:${ui.mode.name}:${ui.hours}:${ui.spikesView.name}:${ui.ghSource.name}:${ui.ghSort.name}"
     var lastFeedScrollKey by rememberSaveable { mutableStateOf(feedScrollKey) }
     LaunchedEffect(feedScrollKey) {
         if (feedScrollKey != lastFeedScrollKey) {
@@ -393,6 +417,7 @@ fun TrendingScreen(
         FilterSheet(
             ui = ui,
             hasInterests = hasInterests,
+            feedVisibility = feedVisibility,
             buzz = buzz,
             actions = actions,
             onClearMarks = clearMarks,
@@ -405,10 +430,11 @@ fun TrendingScreen(
         ui.feed?.shown?.firstOrNull { it.id == id } ?: sheetStoryFallback?.takeIf { it.id == id }
     }
     sheetStory?.let { story ->
+        val sheetMeta = ui.ghRepoMeta[story.id]
         StorySheet(
             story = story,
-            read = story.id in seen,
-            saved = story.id in saved,
+            read = isRepoRead(story, seen, sheetMeta?.aliasIds.orEmpty()),
+            saved = isRepoSaved(story, saved, savedRepoKeys, sheetMeta?.aliasIds.orEmpty()),
             nowSec = ui.nowSec,
             interests = interests,
             loadThreads = actions.onDiscussions,
@@ -484,6 +510,7 @@ private class FeedListState(
     val onClearSearch: () -> Unit,
     val onRetry: () -> Unit,
     val saved: Set<String>,
+    val savedRepoKeys: Set<String>,
     val chartStyle: ChartStyle,
     val chartMethod: ChartMethod,
     val onToggleSaved: (Story) -> Unit,
@@ -611,6 +638,7 @@ private fun WideFeedLayout(
                     FilterContent(
                         ui = ui,
                         hasInterests = header.hasInterests,
+                        feedVisibility = header.feedVisibility,
                         buzz = header.buzz,
                         actions = header.actions,
                         onClearMarks = header.onClearMarks,
@@ -720,11 +748,46 @@ private fun LazyListScope.spikesWordsList(list: FeedListState, pad: Modifier) {
 private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
     val ui = list.ui
     val feed = ui.feed
+    val advisory = ui.stackAdvisory
+    if (advisory != null) {
+        item(key = "stack_advisory") {
+            StackAdvisoryCard(
+                story = advisory,
+                onOpen = { list.onOpen(advisory.url, advisory.id) },
+                onDismiss = {
+                    list.buzz()
+                    list.actions.onDismissAdvisory(advisory.id)
+                },
+                modifier = pad.padding(top = 8.dp),
+            )
+        }
+    }
     if (ui.trouble != null && feed != null) {
         item(key = "trouble") {
             TroubleBanner(
                 "${ui.trouble} Cached ${agoPhrase(feed.fetched, ui.nowSec)}.",
                 onRetry = list.onRetry,
+                modifier = pad.padding(top = 8.dp),
+            )
+        }
+    }
+    val partialNote = ui.ghPartialNote
+    if (ui.github && partialNote != null && feed != null) {
+        item(key = "gh_partial") {
+            PartialSourceNote(
+                text = partialNote,
+                onRetry = list.onRetry,
+                modifier = pad.padding(top = 8.dp),
+            )
+        }
+    }
+    if (ui.github && ui.ghPendingUpdate) {
+        item(key = "gh_pending") {
+            PendingUpdatePill(
+                onApply = {
+                    list.buzz()
+                    list.actions.onApplyPendingGitHubUpdate()
+                },
                 modifier = pad.padding(top = 8.dp),
             )
         }
@@ -753,8 +816,11 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
         }
         else -> {
             item(key = "catchup") {
-                val progress = remember(feed.shown, list.seen) {
-                    readProgress(feed.shown, list.seen)
+                val aliasById = remember(ui.ghRepoMeta) {
+                    ui.ghRepoMeta.mapValues { it.value.aliasIds }
+                }
+                val progress = remember(feed.shown, list.seen, aliasById) {
+                    readProgress(feed.shown, list.seen, aliasById)
                 }
                 CatchUpRow(
                     ui = ui,
@@ -795,6 +861,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                 key = { _, story -> story.id },
                 contentType = { _, _ -> if (list.compactCards) "story_compact" else "story_full" },
             ) { index, story ->
+                val meta = ui.ghRepoMeta[story.id]
                 StoryCard(
                     story = story,
                     index = index,
@@ -804,8 +871,9 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     chartStyle = list.chartStyle,
                     chartMethod = list.chartMethod,
                     maxListGain = maxListGain,
-                    read = story.id in list.seen,
-                    saved = story.id in list.saved,
+                    repoMeta = meta,
+                    read = isRepoRead(story, list.seen, meta?.aliasIds.orEmpty()),
+                    saved = isRepoSaved(story, list.saved, list.savedRepoKeys, meta?.aliasIds.orEmpty()),
                     highlight = story.id == list.focusStoryId,
                     onOpen = list.onOpen,
                     onLongPress = { list.onLongPress(story) },

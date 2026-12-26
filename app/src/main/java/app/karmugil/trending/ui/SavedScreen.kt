@@ -77,6 +77,7 @@ import app.karmugil.trending.logic.cardTitleMaxLines
 import app.karmugil.trending.logic.filterAndSortSaved
 import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
+import app.karmugil.trending.logic.isRepoRead
 import kotlinx.coroutines.launch
 
 /** Reading list of saved stories with search, sort, filters, and swipe-to-remove. */
@@ -326,7 +327,7 @@ fun SavedScreen(
 
                     else -> {
                         items(visible, key = { it.story.id }) { item ->
-                            val read = item.story.id in seenSet
+                            val read = isRepoRead(item.story, seenSet)
                             if (swipeActions) {
                                 val currentItem by rememberUpdatedState(item)
                                 val dismissState = rememberSwipeToDismissBoxState(

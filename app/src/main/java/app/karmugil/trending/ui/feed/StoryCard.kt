@@ -82,6 +82,7 @@ import app.karmugil.trending.logic.BadgeKind
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Flags
+import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
@@ -120,6 +121,7 @@ internal fun StoryCard(
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
     maxListGain: Double = 0.0,
+    repoMeta: MergedRepoMeta? = null,
     read: Boolean,
     saved: Boolean,
     highlight: Boolean = false,
@@ -141,14 +143,18 @@ internal fun StoryCard(
         if (highlight) bringIntoView.bringIntoView()
     }
 
-    val hn = remember(story.id, ui.spikes, ui.source, ui.feedId) {
+    val hn = remember(story.id, ui.feedId) {
         when {
-            story.id.startsWith("ts:") -> false
-            ui.spikes -> !story.id.startsWith("gh:")
-            else -> ui.source == Source.HN && !ui.feedId.isTrendshift
+            story.id.startsWith("ts:") || story.id.startsWith("gh:") -> false
+            else -> ui.feedId.isHn
         }
     }
-    val hasPeriodGain = remember(story.id) { hasPeriodStarGain(story) }
+    val starsGained = remember(story.id, story.extra, repoMeta) {
+        repoMeta?.starsGained ?: if (hasPeriodStarGain(story) && story.extra >= 1.0) story.extra else null
+    }
+    val ghSourceLabel = remember(repoMeta, hn) {
+        if (!hn) repoMeta?.sourceBadgeText()?.takeIf { it.isNotEmpty() } else null
+    }
     val spikeSourceLabel = remember(story.id, ui.spikes) {
         spikeSourceLabelFor(story, ui.spikes)
     }
@@ -422,7 +428,8 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
-                        hasPeriodGain = hasPeriodGain,
+                        starsGained = starsGained,
+                        ghSourceLabel = ghSourceLabel,
                         spikeSourceLabel = spikeSourceLabel,
                         badges = badges,
                         pulseState = pulseState,
@@ -443,7 +450,8 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
-                        hasPeriodGain = hasPeriodGain,
+                        starsGained = starsGained,
+                        ghSourceLabel = ghSourceLabel,
                         badges = badges,
                         pulseState = pulseState,
                         read = read,
@@ -469,7 +477,8 @@ private fun CompactCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
-    hasPeriodGain: Boolean,
+    starsGained: Double?,
+    ghSourceLabel: String?,
     spikeSourceLabel: String?,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
@@ -486,16 +495,19 @@ private fun CompactCardBody(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val siteText = remember(story.domain, story.meta, hn, spikeSourceLabel) {
+    val siteText = remember(story.domain, story.meta, hn, ghSourceLabel, spikeSourceLabel) {
         if (hn) {
             story.domain.ifEmpty { spikeSourceLabel ?: "HN" }
         } else {
-            story.meta.ifEmpty { spikeSourceLabel ?: "github.com" }
+            buildList {
+                if (!ghSourceLabel.isNullOrEmpty()) add(ghSourceLabel)
+                if (story.meta.isNotEmpty()) add(story.meta)
+            }.joinToString(" · ").ifEmpty { "github.com" }
         }
     }
     val statsText = remember(
         story.t, story.score, story.extra, story.heat,
-        hn, hasPeriodGain, ui.nowSec / 60, ui.mode,
+        hn, starsGained, ui.nowSec / 60, ui.mode,
     ) {
         buildList {
             if (story.t > 0 && !story.id.startsWith("ts:")) add(shortAge(story.t, ui.nowSec))
@@ -503,10 +515,10 @@ private fun CompactCardBody(
                 add(formatPoints(story.score))
             } else {
                 add("${TrendingCore.fmtCompact(story.score)}★")
-                if (hasPeriodGain && story.extra >= 1.0) {
-                    add("+${TrendingCore.fmtCompact(story.extra)}")
-                } else if (story.heat >= 1 && (ui.mode == Mode.RISING || story.has(Flags.RISING)) && !hasPeriodGain) {
-                    add("${TrendingCore.fmtCompact(story.heat)}/h")
+                if (starsGained != null && starsGained >= 1.0) {
+                    add("+${TrendingCore.fmtCompact(starsGained)}★")
+                } else if (story.heat >= 1 && story.has(Flags.RISING)) {
+                    add("${TrendingCore.fmtCompact(story.heat)}★/h")
                 }
             }
         }.joinToString(" · ")
@@ -614,7 +626,8 @@ private fun ComfortableCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
-    hasPeriodGain: Boolean,
+    starsGained: Double?,
+    ghSourceLabel: String?,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
     read: Boolean,
@@ -630,15 +643,16 @@ private fun ComfortableCardBody(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val meta = remember(story.domain, story.meta, story.t, hn, ui.nowSec / 60) {
+    val meta = remember(story.domain, story.meta, story.t, hn, ghSourceLabel, ui.nowSec / 60) {
         buildList {
             if (hn) {
                 if (story.domain.isNotEmpty()) add(story.domain) else add("Hacker News")
                 if (story.meta.isNotEmpty()) add("by ${story.meta}")
-            } else if (story.meta.isNotEmpty()) {
-                add(story.meta)
+            } else {
+                if (!ghSourceLabel.isNullOrEmpty()) add(ghSourceLabel)
+                if (story.meta.isNotEmpty()) add(story.meta)
             }
-            if (story.t > 0) add(agoPhrase(story.t, ui.nowSec))
+            if (story.t > 0 && !story.id.startsWith("ts:")) add(agoPhrase(story.t, ui.nowSec))
         }.joinToString(" · ")
     }
     val saveScale by animateFloatAsState(
@@ -723,14 +737,14 @@ private fun ComfortableCardBody(
                     onClick = onOpenComments,
                     onLongPress = onLongPress,
                 )
-            } else if (!hn && story.extra > 0) {
-                if (hasPeriodGain) {
+            } else if (!hn) {
+                if (starsGained != null && starsGained >= 1.0) {
                     StatChip(
                         icon = AppIcons.TrendingUp,
-                        text = "+${TrendingCore.fmtCompact(story.extra)}",
+                        text = "+${TrendingCore.fmtCompact(starsGained)}★",
                         tint = if (read) faded else colors.primary,
                     )
-                } else {
+                } else if (story.extra > 0) {
                     Text(
                         "${TrendingCore.fmtCompact(story.extra)} ${if (story.extra == 1.0) "fork" else "forks"}",
                         style = MaterialTheme.typography.labelMedium,
@@ -739,10 +753,10 @@ private fun ComfortableCardBody(
                     )
                 }
             }
-            if (story.heat >= 1 && (ui.mode == Mode.RISING || story.has(Flags.RISING))) {
+            if (story.heat >= 1 && ((hn && ui.mode == Mode.RISING) || story.has(Flags.RISING))) {
                 StatChip(
                     icon = AppIcons.TrendingUp,
-                    text = "${TrendingCore.fmtCompact(story.heat)}/h",
+                    text = if (hn) "${TrendingCore.fmtCompact(story.heat)} pts/h" else "${TrendingCore.fmtCompact(story.heat)}★/h",
                     tint = if (read) faded else colors.primary,
                 )
             }

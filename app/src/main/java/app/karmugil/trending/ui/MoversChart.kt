@@ -125,11 +125,12 @@ internal fun moverColor(index: Int, isLight: Boolean = false): Color {
     return palette[index.floorMod(palette.size)]
 }
 
-/** Title that follows the feed chip: Top, Rising, or New. */
+/** Title that follows the feed chip: Top, Rising, New, or Spikes. */
 internal fun moversChartTitle(mode: Mode): String = when (mode) {
     Mode.HOT -> "Top over time"
     Mode.RISING -> "Rising over time"
     Mode.NEW -> "New over time"
+    Mode.SPIKES -> "Spikes over time"
 }
 
 /**

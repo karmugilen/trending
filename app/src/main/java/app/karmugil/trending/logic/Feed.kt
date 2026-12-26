@@ -9,14 +9,40 @@ enum class Source(val code: Int, val key: String) {
     }
 }
 
-/** HOT is most points/stars, NEW is newest, RISING is points or stars per hour. */
+/** HOT is most points/stars, NEW is newest, RISING is points/stars per hour, SPIKES is breakout velocity on HN. */
 enum class Mode(val code: Int, val key: String) {
     HOT(0, "hot"),
     NEW(1, "new"),
-    RISING(2, "rising");
+    RISING(2, "rising"),
+    SPIKES(3, "spikes");
 
     companion object {
         fun from(key: String?): Mode = entries.firstOrNull { it.key == key } ?: HOT
+    }
+}
+
+/** GitHub source filter on the unified GitHub tab. */
+enum class GitHubSourceFilter(val key: String, val label: String) {
+    ALL("all", "All"),
+    TRENDING("trending", "Trending"),
+    TRENDSHIFT("trendshift", "Trendshift"),
+    NEW("new", "New");
+
+    companion object {
+        fun from(key: String?): GitHubSourceFilter =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: ALL
+    }
+}
+
+/** Sort order on the unified GitHub tab (never adds unlike units). */
+enum class GitHubSort(val key: String, val label: String) {
+    RANKED("ranked", "Best rank"),
+    STARS("stars", "Most stars"),
+    NEWEST("newest", "Newest");
+
+    companion object {
+        fun from(key: String?): GitHubSort =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: RANKED
     }
 }
 
@@ -158,6 +184,7 @@ enum class Filter(val key: String, val flags: Int) {
     SECURITY("security", Flags.SECURITY),
     INTERESTS("interests", Flags.INTEREST),
     UNREAD("unread", 0),
+    SINCE_LAST_LOOK("since_last", 0),
 }
 
 /** Hours the chips allow. Anything else is the 6h default, matching the owl app. */
