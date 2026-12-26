@@ -203,5 +203,14 @@ class GrowthTest {
 
         val noGain = story(id = "ts:1:43", score = 28_000.0, extra = 0.0, heat = 10.0)
         assertEquals(GrowthSeries.EMPTY, growthSeries(noGain, nowSec = 1_700_000_000L, allowEstimate = true))
+
+        // Search-backed gh:* repo without knownGain must NEVER treat total stars as gain.
+        val ghEstablished = story(id = "gh:500000", score = 500_000.0, extra = 50_000.0, heat = 200.0)
+        assertEquals(GrowthSeries.EMPTY, growthSeries(ghEstablished, nowSec = 1_700_000_000L, allowEstimate = true))
+
+        // Passing an honest knownGain (e.g. from Trendshift merge or age average) charts that exact gain.
+        val withKnown = growthSeries(ghEstablished, nowSec = 1_700_000_000L, allowEstimate = true, knownGain = 137.0)
+        assertFalse(withKnown.measured)
+        assertEquals(137f, withKnown.delta, 1f)
     }
 }

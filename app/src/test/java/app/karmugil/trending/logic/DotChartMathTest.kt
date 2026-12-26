@@ -145,12 +145,15 @@ class DotChartMathTest {
             rows = 5,
             deltaMode = true,
         )
-        // Top row (row = 4) holds score 50.0; every cell on row 4 must belong to colorIndex 2 (selected).
-        for (c in 0 until 10) {
+        // Interior columns on row 4 (cols 0..8) belong to selected story 2; col 9 is nudged for distinct endpoints.
+        for (c in 0 until 9) {
             val idx = 4 * 10 + c
             assertEquals(2, gridSel2.colorIndex[idx])
             assertTrue((gridSel2.flags[idx].toInt() and MoversDotFlags.SELECTED.toInt()) != 0)
         }
+        // All 3 endpoints at col 9 have strictly distinct rows so all colours remain countable.
+        assertEquals(3, gridSel2.endpoints.size)
+        assertEquals(3, gridSel2.endpoints.map { it.row }.toSet().size)
         // Cells below row 4 carry the dotted fill of selected story 2.
         assertEquals(2, gridSel2.colorIndex[2 * 10 + 5])
         assertTrue((gridSel2.flags[2 * 10 + 5].toInt() and MoversDotFlags.FILL.toInt()) != 0)
@@ -170,9 +173,114 @@ class DotChartMathTest {
             rows = 5,
             deltaMode = true,
         )
-        for (c in 0 until 10) {
+        for (c in 0 until 9) {
             assertEquals(0, gridSel3.colorIndex[4 * 10 + c])
         }
+    }
+
+    @Test
+    fun mixedGainsWith500kTotalStarsRepo_scalesReadableWithAtLeast3Of7Rows() {
+        val now = 1_700_010_000L
+        val periodSec = 86_400L
+        val r102 = Story(
+            id = "ts:1:1", title = "a/small", url = "https://github.com/a/small", talk = "",
+            score = 500.0, extra = 102.0, meta = "Rust", blurb = "", t = now - 30 * 86_400L, createdAt = now - 30 * 86_400L,
+        )
+        val r1700 = Story(
+            id = "ts:1:2", title = "b/mid", url = "https://github.com/b/mid", talk = "",
+            score = 2_400.0, extra = 1_700.0, meta = "Go", blurb = "", t = now - 30 * 86_400L, createdAt = now - 30 * 86_400L,
+        )
+        val r3000 = Story(
+            id = "ts:1:3", title = "c/big", url = "https://github.com/c/big", talk = "",
+            score = 8_000.0, extra = 3_000.0, meta = "Python", blurb = "", t = now - 30 * 86_400L, createdAt = now - 30 * 86_400L,
+        )
+        // 500k total stars with a tiny real gain (50 stars via snapshots) — must NEVER use 500k as scale!
+        val r500kSmallGain = Story(
+            id = "gh:500k", title = "mega/repo", url = "https://github.com/mega/repo", talk = "",
+            score = 500_000.0, extra = 50_000.0, meta = "JS", blurb = "",
+            t = now - 600L, createdAt = now - 3_650 * 86_400L, spark = listOf(499_950.0, 500_000.0),
+        )
+        // 500k total stars with NO creation date and NO gain — must NEVER enter the scale!
+        val r500kNoGain = Story(
+            id = "gh:500k-none", title = "mega/nogain", url = "https://github.com/mega/nogain", talk = "",
+            score = 500_000.0, extra = 50_000.0, meta = "JS", blurb = "", t = now - 600L, createdAt = 0L,
+        )
+
+        val list = listOf(r102, r1700, r3000, r500kSmallGain, r500kNoGain)
+        val ref = maxListGainForEstimates(list, nowSec = now, periodSec = periodSec)
+        // 90th percentile of [50, 102, 1700, 3000] is ~2610, NOT 500_000!
+        assertTrue("ref should ignore 500k total stars, was $ref", ref in 1_500.0..3_000.0)
+
+        // Every drawn chart (including +102) has at least 3 of 7 rows at the end and distinct heights.
+        val s102 = estimateHeightScale(102.0, ref, rows = 7, minGain = 1.0)
+        val s1700 = estimateHeightScale(1_700.0, ref, rows = 7, minGain = 1.0)
+        val s3000 = estimateHeightScale(3_000.0, ref, rows = 7, minGain = 1.0)
+
+        assertTrue("102 scale should give >= 3/7 rows, was $s102", s102 >= 3f / 7f)
+        assertTrue("102 < 1700 < 3000", s102 < s1700 && s1700 < s3000)
+        assertEquals(1f, s3000, 0.001f)
+
+        val cols102 = buildDotChartColumns(
+            cumulative = listOf(0f, 30f, 65f, 102f),
+            rates = listOf(0f, 30f, 35f, 37f),
+            spikeMask = listOf(false, false, false, false),
+            cols = 20,
+            rows = 7,
+            measured = false,
+            heightScale = s102,
+        )
+        assertTrue("end of +102 chart must be at least 3 of 7 rows, was ${cols102.heights.last()}", cols102.heights.last() >= 3)
+        // 500k repo with no known gain or creation date does not show a growth chart.
+        assertFalse(willShowGrowthChart(r500kNoGain, ChartStyle.DOTS, allowEstimate = true, nowSec = now, maxListGain = ref, compact = true, periodSec = periodSec))
+    }
+
+    @Test
+    fun estimateHueLevel_mapsSmallToTealAndLargeToWarmColours() {
+        val ref = 3_000.0
+        assertEquals(SpeedLevel.SLOW, estimateHueLevel(5.0, ref, minGain = 1.0))
+        assertEquals(SpeedLevel.MEDIUM, estimateHueLevel(100.0, ref, minGain = 1.0))
+        assertEquals(SpeedLevel.FAST, estimateHueLevel(1_000.0, ref, minGain = 1.0))
+        assertEquals(SpeedLevel.BURST, estimateHueLevel(3_000.0, ref, minGain = 1.0))
+    }
+
+    @Test
+    fun composeMoversDotGrid_estimatedCurvesAreConnectedAndFiveOverlappingEndpointsStayDistinct() {
+        val start = 1000L
+        val end = 2000L
+        // Five identical estimated curves overlapping at the exact same y value.
+        val series = (0 until 5).map { i ->
+            MoverSeries(
+                id = "s:$i", title = "S$i", url = "", speed = 10.0, colorIndex = i,
+                points = listOf(TimedScore(start, 0.0), TimedScore(end, 100.0)),
+                measured = false, delta = 100.0, rank = i + 1, currentScore = 100.0,
+            )
+        }
+        val grid = composeMoversDotGrid(
+            series = series,
+            selectedId = "s:0",
+            windowStart = start,
+            windowEnd = end,
+            cols = 20,
+            rows = 24,
+            deltaMode = true,
+        )
+        // Every column must be lit (connected dotted curve, not skipping odd columns).
+        for (c in 0 until 20) {
+            var litInCol = false
+            for (r in 0 until 24) {
+                val idx = r * 20 + c
+                val f = grid.flags[idx].toInt()
+                if (grid.colorIndex[idx] >= 0 && (f and MoversDotFlags.FILL.toInt()) == 0) {
+                    litInCol = true
+                    break
+                }
+            }
+            assertTrue("column $c should have a curve dot on connected estimated curves", litInCol)
+        }
+        // All 5 endpoints must have distinct rows at the right edge so 5 colours can always be counted.
+        assertEquals(5, grid.endpoints.size)
+        assertEquals(5, grid.endpoints.map { it.row }.toSet().size)
+        assertEquals(setOf(0, 1, 2, 3, 4), grid.endpoints.map { it.colorIndex }.toSet())
     }
 
     @Test

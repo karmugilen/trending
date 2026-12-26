@@ -69,6 +69,7 @@ import app.karmugil.trending.logic.GitHubSort
 import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
+import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
@@ -186,7 +187,8 @@ fun TrendingScreen(
     var sheetStoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetStoryFallback by remember { mutableStateOf<Story?>(null) }
     var focusStoryId by remember { mutableStateOf<String?>(null) }
-    var moversDeltaMode by rememberSaveable { mutableStateOf(true) }
+    // HN defaults to Score (false); GitHub defaults to Change (true).
+    var moversDeltaMode by rememberSaveable(ui.feedId) { mutableStateOf(ui.feedId.isGithub) }
     var moversExpanded by remember(showMovers) { mutableStateOf(showMovers) }
     var lastScrollSignal by rememberSaveable { mutableIntStateOf(scrollToTopSignal) }
 
@@ -437,6 +439,7 @@ fun TrendingScreen(
             saved = isRepoSaved(story, saved, savedRepoKeys, sheetMeta?.aliasIds.orEmpty()),
             nowSec = ui.nowSec,
             interests = interests,
+            repoMeta = sheetMeta,
             loadThreads = actions.onDiscussions,
             onToggleSaved = {
                 sheetStoryId = null
@@ -833,10 +836,17 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     modifier = pad.padding(top = 8.dp, bottom = 6.dp),
                 )
             }
+            // Single ordered list shared by BOTH the Top-5 overview and the cards below.
+            val rows = feed.shown.distinctBy { it.id }
+            val periodSec = if (ui.github) {
+                Slots.engagementLookbackHours(ui.hours).toLong() * 3600L
+            } else {
+                ui.hours.toLong() * 3600L
+            }
             if (list.chartStyle != ChartStyle.OFF) {
                 item(key = "movers") {
                     MoversCollapsibleSection(
-                        stories = feed.shown,
+                        stories = rows,
                         feedId = ui.feedId,
                         mode = ui.mode,
                         nowSec = ui.nowSec,
@@ -849,13 +859,12 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                         onDeltaModeChange = list.onMoversDeltaMode,
                         selectedId = list.focusStoryId,
                         onSelect = list.onJumpToMover,
+                        repoMetaById = ui.ghRepoMeta,
                         modifier = pad.padding(bottom = 8.dp),
                     )
                 }
             }
-            // Duplicate story ids crash LazyColumn ("Key was already used").
-            val rows = feed.shown.distinctBy { it.id }
-            val maxListGain = maxListGainForEstimates(rows)
+            val maxListGain = maxListGainForEstimates(rows, ui.ghRepoMeta, ui.nowSec, periodSec)
             itemsIndexed(
                 items = rows,
                 key = { _, story -> story.id },
@@ -872,6 +881,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     chartMethod = list.chartMethod,
                     maxListGain = maxListGain,
                     repoMeta = meta,
+                    periodSec = periodSec,
                     read = isRepoRead(story, list.seen, meta?.aliasIds.orEmpty()),
                     saved = isRepoSaved(story, list.saved, list.savedRepoKeys, meta?.aliasIds.orEmpty()),
                     highlight = story.id == list.focusStoryId,

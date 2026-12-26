@@ -450,6 +450,7 @@ mod tests {
                 meta: String::new(),
                 blurb: String::new(),
                 t,
+                created_at: t,
             },
             heat,
             flags: 0,

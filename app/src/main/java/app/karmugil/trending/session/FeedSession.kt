@@ -516,6 +516,7 @@ class FeedSession(
                 } else null
 
                 val sourceFilter = effectiveGitHubSource(cur.ghSource, s)
+                val periodSec = Slots.engagementLookbackHours(periodHours).toLong() * 3600L
                 val merged = mergeGitHubFeeds(
                     trending = trendingFeed,
                     trendshift = trendshiftFeed,
@@ -530,6 +531,7 @@ class FeedSession(
                     muted = muted,
                     failedSources = ghFailedSources.toList(),
                     nowSec = now,
+                    periodSec = periodSec,
                     limit = cur.limit,
                 )
                 ui.value = cur.copy(

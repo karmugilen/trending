@@ -225,6 +225,7 @@ fn supplement_candidates(hours: i32, now: i64, opts: &FeedOptions) -> Vec<Shown>
                 meta: String::new(),
                 blurb: story.title.clone(),
                 t: story.t,
+                created_at: 0,
             };
             let spark = signals::spark_scores_for_samples(&samples, 8);
             let sparkline = signals::sparkline_for_samples(&samples, 8);
@@ -279,6 +280,7 @@ mod tests {
             meta: "Rust".into(),
             blurb: String::new(),
             t: 0,
+            created_at: 0,
         };
         assert!(engagement(&story, &[], 10_000) >= 900.0);
     }
@@ -358,6 +360,7 @@ mod tests {
                 meta: String::new(),
                 blurb: String::new(),
                 t: 0,
+                created_at: 0,
             },
             Story {
                 id: "gh:2".into(),
@@ -369,6 +372,7 @@ mod tests {
                 meta: String::new(),
                 blurb: String::new(),
                 t: 0,
+                created_at: 0,
             },
         ];
         assert_eq!(set_fingerprint(&stories), "a/one\nb/two");

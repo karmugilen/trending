@@ -27,8 +27,140 @@ data class MergedRepoMeta(
     val starsGained: Double? = null,
     /** Period star-velocity / engagement unit only when from Trendshift. */
     val fromTrendshift: Boolean = false,
+    /** Verified repository creation timestamp (unix seconds), or null when unknown / only push time exists. */
+    val createdAtSec: Long? = null,
+    /** True only when the repository was genuinely created within the active period. */
+    val createdInPeriod: Boolean = false,
 ) {
-    fun sourceBadgeText(): String = sources.joinToString(" · ") { it.label }
+    /** Full source names for StorySheet and TalkBack descriptions. */
+    fun fullSourceLabel(): String = sources.joinToString(" · ") { it.label }
+
+    /** Compact label for the card meta line ("Trending" or "3 sources"). */
+    fun shortSourceLabel(): String = when (sources.size) {
+        0 -> ""
+        1 -> sources[0].label
+        else -> "${sources.size} sources"
+    }
+
+    fun sourceBadgeText(): String = fullSourceLabel()
+}
+
+/** How a GitHub repo card's gain (and chart) was derived, best data first. */
+enum class RepoGainSource {
+    /** Tier 1: Real recorded snapshots on device (`story.spark`). */
+    SNAPSHOTS,
+    /** Tier 2: Period star gain reported by Trendshift or GitHub Trending. */
+    REPORTED_PERIOD,
+    /** Tier 3: Repo created within the active period (total stars = period gain). */
+    CREATED_IN_PERIOD,
+    /** Tier 4: Average (`stars / age * period`) from verified creation date, labelled "est.". */
+    AVERAGE_FROM_AGE,
+    /** Tier 5: No gain or creation date available -> faint placeholder "no history yet". */
+    NONE,
+}
+
+/** Resolved gain and provenance for a GitHub repo card or overview row. */
+data class RepoGain(
+    val gain: Double?,
+    val source: RepoGainSource,
+) {
+    val measured: Boolean get() = source == RepoGainSource.SNAPSHOTS
+    val hasChart: Boolean get() = gain != null && gain.isFinite() && gain >= 1.0 && source != RepoGainSource.NONE
+}
+
+/** True when [story] represents a GitHub repository (Search, legacy Trending, or Trendshift). */
+fun isGithubStory(story: Story): Boolean =
+    story.id.startsWith("gh:") || story.id.startsWith("ts:")
+
+/**
+ * Verified creation timestamp to display as a repo's age, or null when only
+ * push time (`pushed_at`) or fetch time is available.
+ * Never shows bogus "3m"/"15m" push ages next to established repos.
+ */
+fun repoDisplayCreatedAt(
+    story: Story,
+    repoMeta: MergedRepoMeta? = null,
+): Long? {
+    if (!isGithubStory(story)) return story.t.takeIf { it > 0L }
+    val fromMeta = repoMeta?.createdAtSec?.takeIf { it > 0L }
+    if (fromMeta != null) return fromMeta
+    if (story.createdAt > 0L) return story.createdAt
+    // Standalone Trendshift stories carry repository_created_at in `t` (0L when absent).
+    if (story.id.startsWith("ts:")) return story.t.takeIf { it > 0L }
+    // Legacy/cached gh:* stories without `created_at` only have `pushed_at`, so hide age.
+    return null
+}
+
+/**
+ * Resolve a GitHub repo's gain in strict priority order (best data first):
+ * 1. Recorded snapshots (`story.spark`, observed delta).
+ * 2. Period gain reported by Trending or Trendshift for that owner/name.
+ * 3. Repo created within [periodSec] -> total stars IS the period gain.
+ * 4. Average (`stars / age * period`) when the real creation date is known (labelled "est.").
+ * 5. None -> star total + faint "no history yet" placeholder.
+ *
+ * Total stars are NEVER labelled as a gain except in case 3 (created within the period).
+ */
+fun resolveRepoGain(
+    story: Story,
+    repoMeta: MergedRepoMeta? = null,
+    nowSec: Long = 0L,
+    periodSec: Long = 86_400L,
+): RepoGain {
+    // 1) Real recorded snapshots on the story (observed delta, never total stars).
+    if (story.spark.size >= 2) {
+        val pts = story.spark.filter { it.isFinite() && it >= 0.0 }
+        if (pts.size >= 2) {
+            val delta = pts.last() - pts.first()
+            if (delta.isFinite() && delta >= 1.0) {
+                return RepoGain(delta, RepoGainSource.SNAPSHOTS)
+            }
+        }
+    }
+    // 2) Explicit period star gain reported by Trendshift or legacy GH Trending.
+    val metaGain = repoMeta?.starsGained
+    if (metaGain != null && metaGain.isFinite() && metaGain >= 1.0) {
+        return RepoGain(metaGain, RepoGainSource.REPORTED_PERIOD)
+    }
+    if (hasPeriodStarGain(story) && story.extra.isFinite() && story.extra >= 1.0) {
+        return RepoGain(story.extra, RepoGainSource.REPORTED_PERIOD)
+    }
+    // 3) Created within the active period: total stars IS the period gain.
+    val createdAt = repoDisplayCreatedAt(story, repoMeta)
+    val inPeriod = (repoMeta?.createdInPeriod == true) ||
+        (createdAt != null && nowSec > 0L && periodSec > 0L && (nowSec - createdAt) in 0L..periodSec)
+    if (inPeriod && story.score.isFinite() && story.score >= 1.0) {
+        return RepoGain(story.score, RepoGainSource.CREATED_IN_PERIOD)
+    }
+    // 4) Average (stars / age * period) only when the real creation date is known.
+    if (createdAt != null && createdAt > 0L && nowSec > createdAt && periodSec > 0L &&
+        story.score.isFinite() && story.score >= 1.0
+    ) {
+        val ageSec = (nowSec - createdAt).toDouble()
+        val avg = story.score * (periodSec.toDouble() / ageSec)
+        if (avg.isFinite() && avg >= 1.0) {
+            return RepoGain(avg, RepoGainSource.AVERAGE_FROM_AGE)
+        }
+    }
+    // 5) No known gain or creation date.
+    return RepoGain(null, RepoGainSource.NONE)
+}
+
+/**
+ * Honest known gain for a story/repo.
+ * For GitHub repos, delegates to [resolveRepoGain] (never raw total stars unless created in period).
+ */
+fun knownRepoGain(
+    story: Story,
+    repoMeta: MergedRepoMeta? = null,
+    nowSec: Long = 0L,
+    periodSec: Long = 86_400L,
+): Double? {
+    if (!isGithubStory(story)) {
+        val score = story.score
+        return if (score.isFinite() && score >= 1.0) score else null
+    }
+    return resolveRepoGain(story, repoMeta, nowSec, periodSec).gain
 }
 
 /** Result of merging enabled GitHub sources into one deduplicated feed. */
@@ -133,6 +265,7 @@ fun mergeGitHubFeeds(
     muted: List<String> = emptyList(),
     failedSources: List<GitHubSourceTag> = emptyList(),
     nowSec: Long = 0L,
+    periodSec: Long = 86_400L,
     limit: Int = 60,
 ): MergedGitHubFeed? {
     val activeTrending = if (sourceFilter == GitHubSourceFilter.ALL || sourceFilter == GitHubSourceFilter.TRENDING) trending else null
@@ -157,6 +290,7 @@ fun mergeGitHubFeeds(
         var bestLang: String = "",
         var bestStars: Double = 0.0,
         var newestTime: Long = 0L,
+        var createdAtSec: Long = 0L,
         var flags: Int = 0,
         var affectsStack: String = "",
         var tag: String = "",
@@ -174,6 +308,12 @@ fun mergeGitHubFeeds(
             val gained = if (hasPeriodStarGain(story) && story.extra.isFinite() && story.extra > 0.0) {
                 story.extra
             } else null
+            // Verified creation time from GitHub Search `created_at` or Trendshift `repository_created_at`.
+            val verifiedCreated = when {
+                story.createdAt > 0L -> story.createdAt
+                tag == GitHubSourceTag.TRENDSHIFT && story.t > 0L -> story.t
+                else -> 0L
+            }
 
             if (acc == null) {
                 byKey[key] = Accumulator(
@@ -188,6 +328,7 @@ fun mergeGitHubFeeds(
                     bestLang = story.meta.trim(),
                     bestStars = if (story.score.isFinite()) story.score else 0.0,
                     newestTime = story.t,
+                    createdAtSec = verifiedCreated,
                     flags = story.flags,
                     affectsStack = story.affectsStack,
                     tag = story.tag,
@@ -206,6 +347,9 @@ fun mergeGitHubFeeds(
                 }
                 if (gained != null && (acc.starsGained == null || gained > acc.starsGained!!)) {
                     acc.starsGained = gained
+                }
+                if (verifiedCreated > 0L && (acc.createdAtSec == 0L || verifiedCreated < acc.createdAtSec)) {
+                    acc.createdAtSec = verifiedCreated
                 }
                 // Keep real recorded spark snapshots from gh:* slots even when Trendshift also matched.
                 if (story.spark.size > acc.bestSpark.size) {
@@ -262,6 +406,7 @@ fun mergeGitHubFeeds(
             sparkline = acc.bestSparkline,
             affectsStack = acc.affectsStack,
             crossSource = acc.crossSource,
+            createdAt = acc.createdAtSec,
             // Preserve ts:* id prefix only if period stars came from Trendshift and no gh:* spark exists,
             // otherwise metadata carries `starsGained` explicitly with its unit.
         )
@@ -270,6 +415,9 @@ fun mergeGitHubFeeds(
         if (acc.bestLang.isNotEmpty()) {
             langCounts[acc.bestLang] = (langCounts[acc.bestLang] ?: 0) + 1
         }
+        val createdAt = acc.createdAtSec.takeIf { it > 0L }
+        val createdInPeriod = (GitHubSourceTag.NEW in acc.sources) ||
+            (createdAt != null && nowSec > 0L && periodSec > 0L && (nowSec - createdAt) in 0L..periodSec)
         val meta = MergedRepoMeta(
             canonicalKey = acc.key,
             sources = acc.sources.toList(),
@@ -277,6 +425,8 @@ fun mergeGitHubFeeds(
             bestRank = acc.bestRank,
             starsGained = gained,
             fromTrendshift = GitHubSourceTag.TRENDSHIFT in acc.sources,
+            createdAtSec = createdAt,
+            createdInPeriod = createdInPeriod,
         )
 
         val read = isRepoRead(mergedStory, seen, meta.aliasIds)

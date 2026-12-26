@@ -2,6 +2,7 @@ package app.karmugil.trending.logic
 
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -46,37 +47,105 @@ class DotChartColumns(
 }
 
 /**
- * Scale factor in `[minRowFrac, 1f]` for an estimated story's chart height
- * relative to the largest gain in the visible list (square-root scale).
- * Returns `0f` when [storyGain] is below [MIN_ESTIMATE_CHART_GAIN] (no chart).
+ * Normalized log position in `[0f, 1f]` of [storyGain] relative to the list's
+ * 90th-percentile reference gain [refGain].
+ */
+internal fun logGainRatio(
+    storyGain: Double,
+    refGain: Double,
+    minGain: Double = MIN_ESTIMATE_CHART_GAIN,
+): Float {
+    val floor = minGain.coerceAtLeast(1.0)
+    if (!storyGain.isFinite() || storyGain < floor) return 0f
+    if (!refGain.isFinite() || refGain <= floor) return 1f
+    val logMin = ln(1.0 + floor)
+    val logRef = ln(1.0 + refGain)
+    val span = (logRef - logMin).coerceAtLeast(1e-6)
+    val logGain = ln(1.0 + storyGain)
+    return ((logGain - logMin) / span).toFloat().coerceIn(0f, 1f)
+}
+
+/**
+ * Scale factor in `[minEndFrac, 1f]` for an estimated story's chart height
+ * using a log scale capped at the 90th-percentile gain [refGain].
+ * Guarantees at least 3 of 7 rows (proportionally for taller charts) at the end
+ * of any drawn chart so shapes stay clearly readable.
+ * Returns `0f` when [storyGain] is below [minGain] (no chart).
  */
 fun estimateHeightScale(
     storyGain: Double,
-    maxListGain: Double,
+    refGain: Double,
     rows: Int = 7,
+    minGain: Double = MIN_ESTIMATE_CHART_GAIN,
 ): Float {
-    if (!storyGain.isFinite() || storyGain < MIN_ESTIMATE_CHART_GAIN) return 0f
+    val floor = minGain.coerceAtLeast(1.0)
+    if (!storyGain.isFinite() || storyGain < floor) return 0f
     val safeRows = rows.coerceAtLeast(1)
-    val minFrac = 1f / safeRows
-    if (!maxListGain.isFinite() || maxListGain <= 0.0) return 1f
-    val ratio = (storyGain / maxListGain).coerceIn(0.0, 1.0)
-    return sqrt(ratio).toFloat().coerceIn(minFrac, 1f)
+    val minEndRows = ceil(safeRows * 3.0 / 7.0).toInt().coerceIn(1, safeRows)
+    val minFrac = minEndRows.toFloat() / safeRows
+    val ratio = logGainRatio(storyGain, refGain, floor)
+    return (minFrac + (1f - minFrac) * ratio).coerceIn(minFrac, 1f)
 }
 
-/** Gain proxy used to scale estimated card charts across a visible feed list. */
-fun storyDisplayGain(story: Story): Double {
-    val raw = if (hasPeriodStarGain(story)) story.extra else story.score
-    return if (raw.isFinite() && raw > 0.0) raw else 0.0
-}
-
-/** Largest gain across [stories] for relative estimate height scaling. */
-fun maxListGainForEstimates(stories: List<Story>): Double {
-    var best = 0.0
-    for (story in stories) {
-        val g = storyDisplayGain(story)
-        if (g > best) best = g
+/**
+ * Pick one cool-to-warm hue from the fixed palette for an estimated card chart
+ * based on how large [storyGain] is within the list (relative to 90th-percentile [refGain]).
+ * Small gains = teal ([SpeedLevel.SLOW]), mid = green/lime, large = orange, top = pink/red.
+ */
+fun estimateHueLevel(
+    storyGain: Double,
+    refGain: Double,
+    minGain: Double = MIN_ESTIMATE_CHART_GAIN,
+): SpeedLevel {
+    val ratio = logGainRatio(storyGain, refGain, minGain)
+    return when {
+        ratio >= 0.94f -> SpeedLevel.BURST
+        ratio >= 0.70f -> SpeedLevel.FAST
+        ratio >= 0.35f -> SpeedLevel.MEDIUM
+        else -> SpeedLevel.SLOW
     }
-    return best
+}
+
+/**
+ * Honest gain for a story used for scaling and colouring card charts.
+ * Returns `0.0` for GitHub repos with no known period/snapshot/age-average gain.
+ */
+fun storyDisplayGain(
+    story: Story,
+    repoMeta: MergedRepoMeta? = null,
+    nowSec: Long = 0L,
+    periodSec: Long = 86_400L,
+): Double = knownRepoGain(story, repoMeta, nowSec, periodSec) ?: 0.0
+
+/** 90th percentile of positive finite values (linearly interpolated), or 0.0 if empty. */
+fun percentile90(values: List<Double>, minGain: Double = 1.0): Double {
+    val floor = minGain.coerceAtLeast(1.0)
+    val valid = values.filter { it.isFinite() && it >= floor }.sorted()
+    if (valid.isEmpty()) return 0.0
+    if (valid.size == 1) return valid[0]
+    val pos = (valid.size - 1) * 0.90
+    val lo = pos.toInt().coerceIn(0, valid.lastIndex)
+    val hi = (lo + 1).coerceAtMost(valid.lastIndex)
+    val frac = pos - lo
+    return valid[lo] + (valid[hi] - valid[lo]) * frac
+}
+
+/**
+ * Reference gain for scaling estimated charts across [stories], capped at the
+ * 90th percentile of genuine known gains (never raw total stars on established repos).
+ */
+fun maxListGainForEstimates(
+    stories: List<Story>,
+    repoMetaById: Map<String, MergedRepoMeta> = emptyMap(),
+    nowSec: Long = 0L,
+    periodSec: Long = 86_400L,
+): Double {
+    val gains = stories.mapNotNull { story ->
+        val floor = if (isGithubStory(story)) 1.0 else MIN_ESTIMATE_CHART_GAIN
+        knownRepoGain(story, repoMetaById[story.id], nowSec, periodSec)
+            ?.takeIf { it >= floor }
+    }
+    return percentile90(gains, minGain = 1.0)
 }
 
 /**
@@ -90,12 +159,16 @@ fun willShowGrowthChart(
     nowSec: Long,
     maxListGain: Double,
     compact: Boolean,
+    repoMeta: MergedRepoMeta? = null,
+    periodSec: Long = 86_400L,
 ): Boolean {
     if (style == ChartStyle.OFF) return false
-    val series = growthSeries(story, nowSec, allowEstimate)
+    val gain = knownRepoGain(story, repoMeta, nowSec, periodSec)
+    val series = growthSeries(story, nowSec, allowEstimate, knownGain = gain)
     if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return false
     val rows = if (compact) 7 else 10
-    if (!series.measured && estimateHeightScale(storyDisplayGain(story), maxListGain, rows) <= 0f) {
+    val floor = if (isGithubStory(story)) 1.0 else MIN_ESTIMATE_CHART_GAIN
+    if (!series.measured && estimateHeightScale(gain ?: 0.0, maxListGain, rows, minGain = floor) <= 0f) {
         return false
     }
     return true
@@ -267,6 +340,16 @@ object MoversDotFlags {
     const val ENDPOINT: Byte = 8
 }
 
+/** De-overlapped rightmost endpoint marker so all plotted colours remain countable. */
+data class MoverEndpoint(
+    val seriesIndex: Int,
+    val colorIndex: Int,
+    val col: Int,
+    val row: Int,
+    val selected: Boolean,
+    val measured: Boolean,
+)
+
 /**
  * Flat grid representation of the multi-series Movers dot matrix.
  * Cell index is `row * cols + col` where `row = 0` is the bottom row and `row = rows - 1` is top.
@@ -280,6 +363,8 @@ class MoversDotGrid(
     val flags: ByteArray,
     val yMin: Double,
     val yMax: Double,
+    /** One visible endpoint marker per plotted series, nudged vertically when overlapping. */
+    val endpoints: List<MoverEndpoint> = emptyList(),
 ) {
     val isEmpty: Boolean get() = cols <= 0 || rows <= 0
 }
@@ -291,7 +376,10 @@ class MoversDotGrid(
  * 1. Selected story curve wins over every other curve.
  * 2. Among non-selected curves, higher rank (lower [MoverSeries.colorIndex]) wins.
  * 3. Dotted fill sits under the selected story's curve without hiding other curves.
- * 4. Estimated (`!measured`) curves light only sparse columns (even columns + endpoint).
+ * 4. Every curve is connected across columns; measured stretches set [MoversDotFlags.MEASURED]
+ *    and interpolated/estimated stretches clear it so they render softer.
+ * 5. Overlapping right-edge endpoints are vertically nudged into distinct rows so
+ *    all five series colours can always be counted.
  */
 fun composeMoversDotGrid(
     series: List<MoverSeries>,
@@ -334,20 +422,31 @@ fun composeMoversDotGrid(
     val x0 = windowStart.toDouble()
     val xSpan = (windowEnd - windowStart).coerceAtLeast(1L).toDouble()
 
-    fun sampleRowForSeries(s: MoverSeries): IntArray {
-        val out = IntArray(cols) { -1 }
+    data class SampledCurve(
+        val rowPerCol: IntArray,
+        val measuredPerCol: BooleanArray,
+        val lastCol: Int,
+        val endScore: Double,
+    )
+
+    fun sampleSeries(s: MoverSeries): SampledCurve {
+        val outRow = IntArray(cols) { -1 }
+        val outMeasured = BooleanArray(cols) { s.measured }
         val valid = s.points.filter { it.score.isFinite() }
-        if (valid.isEmpty()) return out
+        if (valid.isEmpty()) return SampledCurve(outRow, outMeasured, -1, 0.0)
         if (valid.size == 1) {
             val fracX = ((valid[0].t - x0) / xSpan).coerceIn(0.0, 1.0)
             val c = (fracX * (cols - 1)).roundToInt().coerceIn(0, cols - 1)
             val fracY = ((valid[0].score - lo) / ySpan).coerceIn(0.0, 1.0)
-            out[c] = (fracY * (rows - 1)).roundToInt().coerceIn(0, rows - 1)
-            return out
+            outRow[c] = (fracY * (rows - 1)).roundToInt().coerceIn(0, rows - 1)
+            outMeasured[c] = s.measured
+            return SampledCurve(outRow, outMeasured, c, valid[0].score)
         }
         val firstT = valid.first().t.toDouble()
         val lastT = valid.last().t.toDouble()
+        val hasSegFlags = s.segmentMeasured.size == valid.size - 1
         var seg = 0
+        var lastCol = -1
         for (c in 0 until cols) {
             val colT = if (cols == 1) x0 else x0 + xSpan * c / (cols - 1)
             if (colT < firstT - xSpan / cols || colT > lastT + xSpan / cols) continue
@@ -365,16 +464,73 @@ fun composeMoversDotGrid(
                 p0.score + (p1.score - p0.score) * f
             }
             val fracY = ((score - lo) / ySpan).coerceIn(0.0, 1.0)
-            out[c] = (fracY * (rows - 1)).roundToInt().coerceIn(0, rows - 1)
+            outRow[c] = (fracY * (rows - 1)).roundToInt().coerceIn(0, rows - 1)
+            outMeasured[c] = if (hasSegFlags) s.segmentMeasured[seg] else s.measured
+            lastCol = c
         }
-        return out
+        return SampledCurve(outRow, outMeasured, lastCol, valid.last().score)
     }
 
     val chosenSelected = clamped.firstOrNull { it.id == selectedId } ?: clamped.first()
-    val rowsBySeries = clamped.associateWith { sampleRowForSeries(it) }
+    val sampledBySeries = clamped.associateWith { sampleSeries(it) }
+
+    // De-overlap endpoints that land on the same column so all five colours remain countable.
+    val endpoints = ArrayList<MoverEndpoint>(clamped.size)
+    val byCol = LinkedHashMap<Int, MutableList<Int>>()
+    clamped.forEachIndexed { idx, s ->
+        val sample = sampledBySeries[s]!!
+        if (sample.lastCol >= 0) {
+            byCol.getOrPut(sample.lastCol) { mutableListOf() }.add(idx)
+        }
+    }
+    for ((col, indices) in byCol) {
+        // Order lowest natural row first; break ties so higher rank (lower colorIndex) stays higher.
+        val ordered = indices.sortedWith(
+            compareBy<Int> { sampledBySeries[clamped[it]]!!.rowPerCol[col] }
+                .thenBy { sampledBySeries[clamped[it]]!!.endScore }
+                .thenByDescending { clamped[it].colorIndex },
+        )
+        val assigned = IntArray(ordered.size) { i ->
+            sampledBySeries[clamped[ordered[i]]]!!.rowPerCol[col]
+        }
+        if (ordered.size <= rows) {
+            for (i in 1 until assigned.size) {
+                if (assigned[i] <= assigned[i - 1]) {
+                    assigned[i] = assigned[i - 1] + 1
+                }
+            }
+            if (assigned.last() >= rows) {
+                assigned[assigned.lastIndex] = rows - 1
+                for (i in assigned.lastIndex - 1 downTo 0) {
+                    if (assigned[i] >= assigned[i + 1]) {
+                        assigned[i] = assigned[i + 1] - 1
+                    }
+                }
+            }
+        }
+        for (i in ordered.indices) {
+            val sIdx = ordered[i]
+            val s = clamped[sIdx]
+            val sample = sampledBySeries[s]!!
+            val nudgedRow = assigned[i].coerceIn(0, rows - 1)
+            sample.rowPerCol[col] = nudgedRow
+            endpoints.add(
+                MoverEndpoint(
+                    seriesIndex = sIdx,
+                    colorIndex = s.colorIndex,
+                    col = col,
+                    row = nudgedRow,
+                    selected = s.id == chosenSelected.id,
+                    measured = sample.measuredPerCol[col],
+                ),
+            )
+        }
+    }
+    endpoints.sortBy { it.seriesIndex }
 
     // 1) Paint dotted fill under the selected curve first (so curves paint cleanly on top).
-    val selRows = rowsBySeries[chosenSelected]!!
+    val selSample = sampledBySeries[chosenSelected]!!
+    val selRows = selSample.rowPerCol
     val selBaseFlag = (
         MoversDotFlags.SELECTED.toInt() or
             MoversDotFlags.FILL.toInt() or
@@ -383,9 +539,7 @@ fun composeMoversDotGrid(
     for (c in 0 until cols) {
         val topR = selRows[c]
         if (topR <= 0) continue
-        // Sparse checkerboard fill under estimated selected curves; gentle fill under measured.
         for (r in 0 until topR) {
-            if (!chosenSelected.measured && (c + r) % 2 != 0) continue
             val idx = r * cols + c
             colorIdx[idx] = chosenSelected.colorIndex
             flags[idx] = selBaseFlag
@@ -393,36 +547,28 @@ fun composeMoversDotGrid(
     }
 
     fun paintCurve(s: MoverSeries, isSelected: Boolean) {
-        val curveRows = rowsBySeries[s] ?: return
-        var lastCol = -1
-        for (c in cols - 1 downTo 0) {
-            if (curveRows[c] >= 0) {
-                lastCol = c
-                break
-            }
-        }
+        val sample = sampledBySeries[s] ?: return
+        val curveRows = sample.rowPerCol
+        val measuredCols = sample.measuredPerCol
+        val lastCol = sample.lastCol
         if (lastCol < 0) return
 
-        val baseBits = (if (isSelected) MoversDotFlags.SELECTED.toInt() else 0) or
-            (if (s.measured) MoversDotFlags.MEASURED.toInt() else 0)
+        val selBit = if (isSelected) MoversDotFlags.SELECTED.toInt() else 0
 
         var prevR = -1
         for (c in 0 until cols) {
             val r = curveRows[c]
             if (r < 0) continue
             val isEnd = c == lastCol
-            // Unmeasured curves are drawn sparser (every 2nd column + endpoint).
-            if (!s.measured && !isEnd && c % 2 != 0) {
-                prevR = r
-                continue
-            }
+            val measBit = if (measuredCols[c]) MoversDotFlags.MEASURED.toInt() else 0
+            val baseBits = selBit or measBit
             val bit = (baseBits or (if (isEnd) MoversDotFlags.ENDPOINT.toInt() else 0)).toByte()
             val idx = r * cols + c
             colorIdx[idx] = s.colorIndex
             flags[idx] = bit
 
-            // Connect steep vertical jumps on measured curves so lines look continuous in dots.
-            if (s.measured && prevR >= 0 && abs(r - prevR) > 1) {
+            // Connect steep vertical jumps on both measured and estimated curves so every curve stays continuous.
+            if (prevR >= 0 && abs(r - prevR) > 1) {
                 val step = if (r > prevR) 1 else -1
                 var mid = prevR + step
                 while (mid != r) {
@@ -454,6 +600,7 @@ fun composeMoversDotGrid(
         flags = flags,
         yMin = lo,
         yMax = yMax,
+        endpoints = endpoints,
     )
 }
 
@@ -468,14 +615,24 @@ data class CollapsedMoverBar(
 fun collapsedMoversBars(
     series: List<MoverSeries>,
     maxDots: Int = 5,
+    deltaMode: Boolean = true,
 ): List<CollapsedMoverBar> {
     if (series.isEmpty() || maxDots <= 0) return emptyList()
     val top = series.take(5)
-    val maxDelta = top.maxOfOrNull { if (it.delta.isFinite() && it.delta > 0.0) it.delta else 0.0 } ?: 0.0
-    if (maxDelta <= 0.0) return emptyList()
+    fun metric(s: MoverSeries): Double = when {
+        deltaMode && s.hasGain && s.delta.isFinite() && s.delta > 0.0 -> s.delta
+        !deltaMode && s.currentScore.isFinite() && s.currentScore > 0.0 -> s.currentScore
+        s.hasGain && s.delta.isFinite() && s.delta > 0.0 -> s.delta
+        s.currentScore.isFinite() && s.currentScore > 0.0 -> s.currentScore
+        else -> 0.0
+    }
+    val maxVal = top.maxOfOrNull(::metric) ?: 0.0
+    if (maxVal <= 0.0) {
+        return top.map { CollapsedMoverBar(colorIndex = it.colorIndex, litDots = 1, maxDots = maxDots) }
+    }
     return top.map { s ->
-        val d = if (s.delta.isFinite() && s.delta > 0.0) s.delta else 0.0
-        val lit = (sqrt(d / maxDelta) * maxDots).roundToInt().coerceIn(1, maxDots)
+        val v = metric(s)
+        val lit = (sqrt(v / maxVal) * maxDots).roundToInt().coerceIn(1, maxDots)
         CollapsedMoverBar(colorIndex = s.colorIndex, litDots = lit, maxDots = maxDots)
     }
 }

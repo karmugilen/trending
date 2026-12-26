@@ -188,6 +188,7 @@ mod tests {
                 meta: String::new(),
                 blurb: String::new(),
                 t: NOW - (age_h * 3600.0) as i64,
+                created_at: NOW - (age_h * 3600.0) as i64,
             },
         )
     }

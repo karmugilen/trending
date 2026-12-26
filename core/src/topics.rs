@@ -279,6 +279,7 @@ mod tests {
             meta: String::new(),
             blurb: String::new(),
             t: 1,
+            created_at: 1,
         }
     }
 

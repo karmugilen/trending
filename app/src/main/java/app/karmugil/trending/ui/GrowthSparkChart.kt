@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,13 +37,19 @@ import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.GrowthSeries
+import app.karmugil.trending.logic.MIN_ESTIMATE_CHART_GAIN
+import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.SpeedLevel
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.buildDotChartColumns
 import app.karmugil.trending.logic.estimateHeightScale
+import app.karmugil.trending.logic.estimateHueLevel
 import app.karmugil.trending.logic.formatCompactCount
 import app.karmugil.trending.logic.growthSeries
-import app.karmugil.trending.logic.storyDisplayGain
+import app.karmugil.trending.logic.isGithubStory
+import app.karmugil.trending.logic.knownRepoGain
+import app.karmugil.trending.logic.repoDisplayCreatedAt
+import app.karmugil.trending.logic.resolveRepoGain
 
 /**
  * 4-step cool-to-warm speed ramp: slow (teal/blue) -> medium (green/yellow) ->
@@ -71,10 +76,13 @@ internal fun speedRampColors(isLight: Boolean): Array<Color> = if (isLight) {
  * Full-width growth chart strip for compact cards (~32dp, 7 rows) and
  * comfortable cards (~56dp, 10 rows, with time axis).
  *
- * - Measured series use the 4-colour cool-to-warm speed ramp with larger endpoint dot.
- * - Estimated series draw in one muted colour scaled by gain against [maxListGain],
- *   labelled "est.", and hidden below tiny gains (1-2 pts) or when [allowEstimate] is false.
- * - Bars and Line styles keep working at both compact and comfortable heights.
+ * - Measured series use the fixed 4-colour cool-to-warm speed ramp with larger endpoint dot.
+ * - Estimated series draw in one fixed cool-to-warm hue chosen by relative gain in the list
+ *   (independent of monochrome wallpaper palettes), scaled on a log curve capped at the 90th
+ *   percentile (at least 3 of 7 rows), and labelled "est.".
+ * - GitHub repos with no snapshots, reported period gain, or creation date render a faint
+ *   placeholder dot strip with "no history yet" so every GitHub card stays visually balanced.
+ * - Read stories dim their chart while keeping it clearly coloured and readable.
  */
 @Composable
 internal fun StoryGrowthSpark(
@@ -89,28 +97,69 @@ internal fun StoryGrowthSpark(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
     clampToWindow: Boolean = false,
+    repoMeta: MergedRepoMeta? = null,
+    periodSec: Long = 86_400L,
+    read: Boolean = false,
 ) {
     if (style == ChartStyle.OFF) return
+    val github = remember(story.id) { isGithubStory(story) }
+    val rows = if (compact) 7 else 10
+    val chartHeight = if (compact) 32.dp else if (style == ChartStyle.DOTS) 56.dp else 48.dp
+
+    val gain = remember(
+        story.id, story.spark, story.score, story.extra, story.createdAt,
+        repoMeta, nowSec / 60, periodSec,
+    ) {
+        if (github) resolveRepoGain(story, repoMeta, nowSec, periodSec).gain
+        else knownRepoGain(story, repoMeta, nowSec, periodSec)
+    }
+
     val series = remember(
         story.id, story.spark, story.sparkline, story.score, story.extra,
-        story.meta, story.heat, story.flags, story.t, nowSec / 60, hours, clampToWindow, allowEstimate,
+        story.meta, story.heat, story.flags, story.t, story.createdAt,
+        nowSec / 60, hours, clampToWindow, allowEstimate, gain,
     ) {
-        growthSeries(story, nowSec, allowEstimate)
+        growthSeries(story, nowSec, allowEstimate, knownGain = gain)
     }
-    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return
 
-    val rows = if (compact) 7 else 10
-    val heightScale = remember(series.measured, story.id, story.score, story.extra, maxListGain, rows) {
-        if (series.measured) 1f else estimateHeightScale(storyDisplayGain(story), maxListGain, rows)
+    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) {
+        if (github) {
+            NoHistoryDotPlaceholder(
+                rows = rows,
+                chartHeight = chartHeight,
+                read = read,
+                modifier = modifier,
+            )
+        }
+        return
     }
-    if (!series.measured && heightScale <= 0f) return
 
-    val unit = if (story.id.startsWith("gh:") || story.id.startsWith("ts:")) "stars" else "points"
-    val startLabel = remember(story.id, story.t, hours, clampToWindow, nowSec / 60) {
-        sparkTimeStartLabel(story, hours, nowSec, clampToWindow)
+    val minGain = if (github) 1.0 else MIN_ESTIMATE_CHART_GAIN
+    val effectiveGain = gain ?: series.delta.toDouble()
+    val heightScale = remember(series.measured, effectiveGain, maxListGain, rows, minGain) {
+        if (series.measured) 1f else estimateHeightScale(effectiveGain, maxListGain, rows, minGain)
     }
-    val midLabel = remember(story.id, story.t, hours, clampToWindow, nowSec / 60) {
-        sparkTimeMidLabel(story, hours, nowSec, clampToWindow)
+    if (!series.measured && heightScale <= 0f) {
+        if (github) {
+            NoHistoryDotPlaceholder(
+                rows = rows,
+                chartHeight = chartHeight,
+                read = read,
+                modifier = modifier,
+            )
+        }
+        return
+    }
+
+    val estimateHue = remember(effectiveGain, maxListGain, minGain) {
+        estimateHueLevel(effectiveGain, maxListGain, minGain)
+    }
+    val unit = if (github) "stars" else "points"
+    val startLabel = remember(story.id, story.t, story.createdAt, repoMeta, hours, clampToWindow, nowSec / 60) {
+        sparkTimeStartLabel(story, repoMeta, hours, nowSec, clampToWindow)
+    }
+    val midLabel = remember(story.id, story.t, story.createdAt, repoMeta, hours, clampToWindow, nowSec / 60) {
+        sparkTimeMidLabel(story, repoMeta, hours, nowSec, clampToWindow)
     }
 
     if (style == ChartStyle.DOTS) {
@@ -121,10 +170,11 @@ internal fun StoryGrowthSpark(
             midLabel = midLabel,
             endLabel = "now",
             rows = rows,
-            chartHeight = if (compact) 32.dp else 56.dp,
+            chartHeight = chartHeight,
             heightScale = heightScale,
             showTimeLabels = !compact,
-            estimateAccent = color,
+            estimateHue = estimateHue,
+            read = read,
             modifier = modifier,
         )
     } else {
@@ -137,9 +187,75 @@ internal fun StoryGrowthSpark(
             endLabel = "now",
             color = color,
             trackColor = trackColor,
-            chartHeight = if (compact) 32.dp else 48.dp,
+            chartHeight = chartHeight,
             showTimeLabels = !compact,
+            estimateHue = estimateHue,
+            read = read,
             modifier = modifier,
+        )
+    }
+}
+
+/** Faint dot-matrix placeholder for GitHub repos with no snapshots, period gain, or creation date yet. */
+@Composable
+internal fun NoHistoryDotPlaceholder(
+    rows: Int,
+    chartHeight: Dp,
+    read: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isLight = colors.background.luminance() > 0.5f
+    val unlitColor = colors.onSurfaceVariant
+    val unlitBatch = remember { DotLevels(2) }
+    val alphaMul = if (read) 0.65f else 1f
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(chartHeight)
+            .semantics { contentDescription = "No star history yet" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        ) {
+            val pitchDp = 4.6f
+            val cols = (maxWidth.value / pitchDp).toInt().coerceIn(18, 78)
+            Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
+                val padX = 1.dp.toPx()
+                val padY = 1.dp.toPx()
+                val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+                val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+                val cellW = chartW / cols
+                val cellH = chartH / rows
+                val step = minOf(cellW, cellH)
+                val dotDiam = (step * 0.62f).coerceIn(1.6.dp.toPx(), 3.6.dp.toPx())
+
+                unlitBatch.clear()
+                for (c in 0 until cols) {
+                    val cx = padX + (c + 0.5f) * cellW
+                    for (r in 0 until rows) {
+                        val cy = size.height - padY - (r + 0.5f) * cellH
+                        unlitBatch.add(if (r == 0) 0.6f else 0.2f, cx, cy)
+                    }
+                }
+                unlitBatch.flush(
+                    this,
+                    unlitColor,
+                    { ((if (isLight) 0.10f else 0.09f) + if (it > 0.4f) 0.09f else 0f) * alphaMul },
+                    { dotDiam * 0.68f },
+                )
+            }
+        }
+        Text(
+            text = "no history yet",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant.copy(alpha = if (read) 0.48f else 0.70f),
+            maxLines = 1,
         )
     }
 }
@@ -160,16 +276,16 @@ internal fun DetailedDotMatrixChart(
     chartHeight: Dp,
     heightScale: Float,
     showTimeLabels: Boolean,
-    estimateAccent: Color = MaterialTheme.colorScheme.primary,
+    estimateHue: SpeedLevel = SpeedLevel.SLOW,
+    read: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val isLight = colors.background.luminance() > 0.5f
     val ramp = remember(isLight) { speedRampColors(isLight) }
-    // Soft, low-saturation themed tint for estimated charts — clearly dimmer than measured ramp.
-    val softEstimateColor = remember(colors.onSurfaceVariant, estimateAccent) {
-        lerp(colors.onSurfaceVariant, estimateAccent, 0.44f)
-    }
+    // Fixed cool-to-warm hue chosen by relative gain — independent of wallpaper palettes.
+    val estColor = ramp[estimateHue.index]
+    val readMul = if (read) 0.60f else 1f
     val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
 
@@ -244,13 +360,13 @@ internal fun DetailedDotMatrixChart(
                             unlitBatch.add(0.2f, cx, cy)
                         }
                     }
-                    unlitBatch.flush(this, unlitColor, { if (isLight) 0.11f else 0.10f }, { dotDiam * 0.68f })
+                    unlitBatch.flush(this, unlitColor, { (if (isLight) 0.11f else 0.10f) * readMul }, { dotDiam * 0.68f })
 
                     var tipCenter: Offset? = null
                     var tipSpeed = SpeedLevel.SLOW.index
 
                     if (!grid.measured) {
-                        // 2a) Estimated series: one muted colour at lower brightness.
+                        // 2a) Estimated series: one fixed cool-to-warm hue, softer than measured but clearly coloured.
                         mutedBatch.clear()
                         for (c in 0 until cCount) {
                             val lit = grid.heights[c]
@@ -262,27 +378,27 @@ internal fun DetailedDotMatrixChart(
                                 if (isLast && r == lit - 1) {
                                     tipCenter = Offset(cx, cy)
                                 } else {
-                                    val bright = 0.25f + 0.55f * (r + 1f) / rows
+                                    val bright = 0.25f + 0.60f * (r + 1f) / rows
                                     mutedBatch.add(bright, cx, cy)
                                 }
                             }
                         }
                         mutedBatch.flush(
                             this,
-                            softEstimateColor,
-                            { (if (isLight) 0.28f else 0.24f) + 0.28f * it },
-                            { dotDiam * (0.74f + 0.16f * it) },
+                            estColor,
+                            { ((if (isLight) 0.38f else 0.36f) + 0.36f * it) * readMul },
+                            { dotDiam * (0.76f + 0.18f * it) },
                         )
                         val tip = tipCenter
                         if (tip != null) {
                             drawCircle(
-                                color = softEstimateColor.copy(alpha = 0.64f),
-                                radius = (dotDiam * 0.66f).coerceAtLeast(1.8.dp.toPx()),
+                                color = estColor.copy(alpha = 0.84f * readMul),
+                                radius = (dotDiam * 0.70f).coerceAtLeast(1.9.dp.toPx()),
                                 center = tip,
                             )
                         }
                     } else {
-                        // 2b) Measured series: batched cool-to-warm speed colours.
+                        // 2b) Measured series: batched fixed cool-to-warm speed colours.
                         for (s in 0 until 4) speedBatches[s].clear()
                         for (c in 0 until cCount) {
                             val lit = grid.heights[c]
@@ -305,14 +421,14 @@ internal fun DetailedDotMatrixChart(
                             speedBatches[s].flush(
                                 this,
                                 ramp[s],
-                                { 0.42f + 0.56f * it },
+                                { (0.42f + 0.56f * it) * readMul },
                                 { dotDiam * (0.78f + 0.22f * it) },
                             )
                         }
                         val tip = tipCenter
                         if (tip != null) {
                             drawCircle(
-                                color = ramp[tipSpeed],
+                                color = ramp[tipSpeed].copy(alpha = readMul),
                                 radius = (dotDiam * 0.78f).coerceAtLeast(2.2.dp.toPx()),
                                 center = tip,
                             )
@@ -321,7 +437,7 @@ internal fun DetailedDotMatrixChart(
                 }
             }
 
-            // Right-end gain label, coloured by peak speed (or muted + "est." for estimates).
+            // Right-end gain label, coloured by peak speed (measured) or fixed hue + "est." (estimated).
             val labelColumns = remember(series, rows, heightScale) {
                 buildDotChartColumns(
                     cumulative = series.cumulative,
@@ -334,9 +450,9 @@ internal fun DetailedDotMatrixChart(
                 )
             }
             val labelColor = if (series.measured) {
-                ramp[labelColumns.peakSpeed.index]
+                ramp[labelColumns.peakSpeed.index].copy(alpha = readMul)
             } else {
-                softEstimateColor.copy(alpha = 0.80f)
+                estColor.copy(alpha = 0.90f * readMul)
             }
 
             Column(
@@ -355,7 +471,7 @@ internal fun DetailedDotMatrixChart(
                     Text(
                         text = "est.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = softEstimateColor.copy(alpha = 0.68f),
+                        color = estColor.copy(alpha = 0.72f * readMul),
                         maxLines = 1,
                     )
                 }
@@ -363,7 +479,7 @@ internal fun DetailedDotMatrixChart(
         }
 
         if (showTimeLabels) {
-            val axisColor = mutedColor.copy(alpha = 0.65f)
+            val axisColor = mutedColor.copy(alpha = 0.65f * readMul)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -398,6 +514,8 @@ internal fun GrowthSparkChart(
     modifier: Modifier = Modifier,
     chartHeight: Dp = 48.dp,
     showTimeLabels: Boolean = true,
+    estimateHue: SpeedLevel = SpeedLevel.SLOW,
+    read: Boolean = false,
 ) {
     if (series.cumulative.size < 2 || series.rates.size < 2) return
     if (!series.delta.isFinite() || series.delta < 1f) return
@@ -412,11 +530,14 @@ internal fun GrowthSparkChart(
             chartHeight = if (showTimeLabels) 52.dp else chartHeight,
             heightScale = 1f,
             showTimeLabels = showTimeLabels,
-            estimateAccent = color,
+            estimateHue = estimateHue,
+            read = read,
             modifier = modifier,
         )
         return
     }
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val ramp = remember(isLight) { speedRampColors(isLight) }
     val deltaText = remember(series.delta, series.cumulative.lastOrNull()) {
         val d = series.delta
         when {
@@ -425,10 +546,12 @@ internal fun GrowthSparkChart(
             else -> "+${formatCompactCount(series.cumulative.last().toDouble())}"
         }
     }
-    val estimateDim = if (series.measured) 1f else 0.48f
-    val drawColor = color.copy(alpha = color.alpha * estimateDim)
-    val spikeColor = MaterialTheme.colorScheme.error.copy(alpha = estimateDim)
-    val axisColor = drawColor.copy(alpha = 0.55f)
+    val readMul = if (read) 0.60f else 1f
+    val estimateDim = (if (series.measured) 1f else 0.72f) * readMul
+    val baseColor = if (series.measured) ramp[SpeedLevel.FAST.index] else ramp[estimateHue.index]
+    val drawColor = baseColor.copy(alpha = estimateDim)
+    val spikeColor = ramp[SpeedLevel.BURST.index].copy(alpha = estimateDim)
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f * readMul)
 
     Column(
         modifier.semantics {
@@ -600,6 +723,7 @@ internal fun GrowthSparkChart(
 
 private fun sparkTimeStartLabel(
     story: Story,
+    repoMeta: MergedRepoMeta?,
     hours: Int,
     nowSec: Long,
     clampToWindow: Boolean,
@@ -612,21 +736,23 @@ private fun sparkTimeStartLabel(
             else -> "${hours}h"
         }
     }
-    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
+    if (isGithubStory(story)) {
         return when (hours) {
             24 -> "month"
             6 -> "week"
             else -> "today"
         }
     }
-    if (story.t > 0L) {
-        return fmtAgoShort(story.t, nowSec)
+    val created = repoDisplayCreatedAt(story, repoMeta)
+    if (created != null && created > 0L) {
+        return fmtAgoShort(created, nowSec)
     }
     return "start"
 }
 
 private fun sparkTimeMidLabel(
     story: Story,
+    repoMeta: MergedRepoMeta?,
     hours: Int,
     nowSec: Long,
     clampToWindow: Boolean,
@@ -639,16 +765,17 @@ private fun sparkTimeMidLabel(
             else -> ""
         }
     }
-    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
+    if (isGithubStory(story)) {
         return when (hours) {
             24 -> "~2w"
             6 -> "~3d"
             else -> "~12h"
         }
     }
-    if (story.t <= 0L) return ""
-    val mid = story.t + ((nowSec - story.t) / 2).coerceAtLeast(0L)
-    if (mid <= story.t || mid >= nowSec) return ""
+    val created = repoDisplayCreatedAt(story, repoMeta) ?: return ""
+    if (created <= 0L) return ""
+    val mid = created + ((nowSec - created) / 2).coerceAtLeast(0L)
+    if (mid <= created || mid >= nowSec) return ""
     return fmtAgoShort(mid, nowSec)
 }
 

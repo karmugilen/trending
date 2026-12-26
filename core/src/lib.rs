@@ -43,6 +43,9 @@ pub struct Story {
     pub meta: String,
     pub blurb: String,
     pub t: i64,
+    /// Verified creation timestamp (unix seconds), separate from `t` which may hold `pushed_at`.
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,6 +838,7 @@ pub fn parse_hn(body: &str) -> Result<(Vec<Story>, i64), ()> {
             let Some(object_id) = json_text(obj.get("objectID")) else { continue };
             let talk = format!("https://news.ycombinator.com/item?id={object_id}");
             let link = json_text(obj.get("url"));
+            let created_at = json_f64(obj.get("created_at_i")) as i64;
             stories.push(Story {
                 id: format!("hn:{object_id}"),
                 title: json_text(obj.get("title")).unwrap_or_else(|| "untitled".to_string()),
@@ -844,7 +848,8 @@ pub fn parse_hn(body: &str) -> Result<(Vec<Story>, i64), ()> {
                 extra: json_f64(obj.get("num_comments")),
                 meta: json_text(obj.get("author")).unwrap_or_default(),
                 blurb: String::new(),
-                t: json_f64(obj.get("created_at_i")) as i64,
+                t: created_at,
+                created_at,
             });
         }
     }
@@ -943,7 +948,14 @@ pub fn parse_gh_trending_html(body: &str) -> Result<(Vec<Story>, i64), ()> {
             } else { 0.0 }
         } else { 0.0 };
 
-        let stars_period = if let Some(idx) = part.find("stars today").or_else(|| part.find("stars this week")).or_else(|| part.find("stars this month")) {
+        let stars_period = if let Some(idx) = part
+            .find("stars today")
+            .or_else(|| part.find("stars this week"))
+            .or_else(|| part.find("stars this month"))
+            .or_else(|| part.find("star today"))
+            .or_else(|| part.find("star this week"))
+            .or_else(|| part.find("star this month"))
+        {
             let before_slice = &part[..idx];
             before_slice
                 .split(|c: char| !c.is_ascii_digit() && c != ',')
@@ -954,6 +966,7 @@ pub fn parse_gh_trending_html(body: &str) -> Result<(Vec<Story>, i64), ()> {
         } else {
             0.0
         };
+        let _ = extra; // forks are never stored in `extra` for HTML trending (reserved for period stars)
 
         stories.push(Story {
             id,
@@ -961,10 +974,11 @@ pub fn parse_gh_trending_html(body: &str) -> Result<(Vec<Story>, i64), ()> {
             url,
             talk,
             score,
-            extra: if stars_period > 0.0 { stars_period } else { extra },
+            extra: stars_period,
             meta,
             blurb,
             t: 0,
+            created_at: 0,
         });
     }
 
@@ -987,11 +1001,14 @@ pub fn parse_gh(body: &str) -> Result<(Vec<Story>, i64), ()> {
             let Some(obj) = item.as_object() else { continue };
             let Some(id) = json_i64(obj.get("id")) else { continue };
             let html = json_text(obj.get("html_url")).unwrap_or_else(|| "https://github.com".to_string());
-            // Prefer pushed_at so rising/engagement scoring uses recent activity age.
-            let t = json_text(obj.get("pushed_at"))
-                .or_else(|| json_text(obj.get("created_at")))
+            let created_at = json_text(obj.get("created_at"))
                 .map(|text| parse_github_time(&text))
                 .unwrap_or(0);
+            // Prefer pushed_at in `t` for engagement ranking while preserving true `created_at`.
+            let t = json_text(obj.get("pushed_at"))
+                .map(|text| parse_github_time(&text))
+                .filter(|&ts| ts > 0)
+                .unwrap_or(created_at);
             stories.push(Story {
                 id: format!("gh:{id}"),
                 title: json_text(obj.get("full_name")).unwrap_or_else(|| "repo".to_string()),
@@ -1002,6 +1019,7 @@ pub fn parse_gh(body: &str) -> Result<(Vec<Story>, i64), ()> {
                 meta: json_text(obj.get("language")).unwrap_or_default(),
                 blurb: json_text(obj.get("description")).unwrap_or_default(),
                 t,
+                created_at,
             });
         }
     }
@@ -1195,6 +1213,7 @@ mod tests {
             meta: "author".to_string(),
             blurb: String::new(),
             t,
+            created_at: t,
         }
     }
 
@@ -1372,7 +1391,7 @@ mod tests {
         let body = r#"{"total_count":3,"items":[{
             "id":42,"full_name":"a/b","html_url":"https://github.com/a/b",
             "stargazers_count":8,"forks_count":1,"language":"Rust",
-            "description":"fast","created_at":"1970-01-01T01:00:00Z"
+            "description":"fast","created_at":"1970-01-01T01:00:00Z","pushed_at":"1970-01-02T00:00:00Z"
         }]}"#;
         let (stories, total) = parse_gh(body).unwrap();
         assert_eq!(3, total);
@@ -1381,7 +1400,24 @@ mod tests {
         assert_eq!(8.0, stories[0].score);
         assert_eq!("Rust", stories[0].meta);
         assert_eq!("fast", stories[0].blurb);
-        assert_eq!(3600, stories[0].t);
+        assert_eq!(86_400, stories[0].t);
+        assert_eq!(3600, stories[0].created_at);
+    }
+
+    #[test]
+    fn github_trending_html_missing_period_stars_leaves_extra_zero_not_forks() {
+        let html = r#"
+          <article class="Box-row">
+            <h2 class="h3"><a href="/org/noforkleak">org / noforkleak</a></h2>
+            <a href="/org/noforkleak/stargazers">12,000</a>
+            <a href="/org/noforkleak/forks">4,500</a>
+          </article>
+        "#;
+        let (stories, _) = parse_gh(html).unwrap();
+        assert_eq!(1, stories.len());
+        assert_eq!(12_000.0, stories[0].score);
+        assert_eq!(0.0, stories[0].extra);
+        assert_eq!(0, stories[0].created_at);
     }
 
     #[test]

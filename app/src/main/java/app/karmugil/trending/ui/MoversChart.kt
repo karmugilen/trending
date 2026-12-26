@@ -56,6 +56,7 @@ import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.CollapsedMoverBar
 import app.karmugil.trending.logic.FeedId
+import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
 import app.karmugil.trending.logic.MoversAxisSpec
@@ -63,10 +64,11 @@ import app.karmugil.trending.logic.MoversDotFlags
 import app.karmugil.trending.logic.MoversOverTimeChart
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.TimedScore
-import app.karmugil.trending.logic.buildRealMovers
+import app.karmugil.trending.logic.buildTopOverview
 import app.karmugil.trending.logic.collapsedMoversBars
 import app.karmugil.trending.logic.composeMoversDotGrid
 import app.karmugil.trending.logic.formatCompactCount
+import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.moversAxisSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -134,12 +136,12 @@ internal fun moversChartTitle(mode: Mode): String = when (mode) {
 }
 
 /**
- * Collapsible Movers section for the feed list.
+ * Collapsible Top-5 overview section for the feed list.
  *
- * Collapsed shows a short coloured dotted strip + top mover title & gain with
- * zero SnapshotStore database reads. Expanded loads snapshots from disk and
- * draws a coloured dot matrix (in Dots style) or the classic line chart (Bars/Line).
- * Hides completely when no story has a real gain worth showing.
+ * Always shows the EXACT first 5 stories of [stories] in the same order (#1-#5).
+ * Collapsed shows a short coloured dotted strip + #1 title & value with zero
+ * SnapshotStore reads. Expanded loads snapshots for those top 5 from disk and
+ * draws all five coloured curves simultaneously.
  */
 @Composable
 internal fun MoversCollapsibleSection(
@@ -157,30 +159,39 @@ internal fun MoversCollapsibleSection(
     selectedId: String?,
     onSelect: (MoverSeries) -> Unit,
     modifier: Modifier = Modifier,
+    repoMetaById: Map<String, MergedRepoMeta> = emptyMap(),
 ) {
-    val spec = remember(feedId, mode, hours, spikesCreatedWithin) {
-        moversAxisSpec(feedId, mode, hours, spikesCreatedWithin)
+    val topStories = remember(stories) { stories.distinctBy { it.id }.take(5) }
+    if (topStories.isEmpty()) return
+
+    val spec = remember(feedId, mode, hours, spikesCreatedWithin, topStories.size) {
+        moversAxisSpec(feedId, mode, hours, spikesCreatedWithin, count = topStories.size)
     }
     val windowSec = spec.windowSec
 
     if (!expanded) {
-        val collapsedChart = remember(stories, mode, nowSec / 60, windowSec) {
-            buildRealMovers(
-                stories = stories,
+        val collapsedChart = remember(topStories, feedId, mode, nowSec / 60, windowSec, deltaMode, repoMetaById) {
+            buildTopOverview(
+                stories = topStories,
+                feedId = feedId,
                 samplesById = emptyMap(),
                 nowSec = nowSec,
                 windowSec = windowSec,
-                plotLimit = 5,
-                deltaMode = true,
+                deltaMode = deltaMode,
                 mode = mode,
+                repoMetaById = repoMetaById,
+                plotLimit = 5,
             )
         }
         val top = collapsedChart.series.firstOrNull() ?: return
-        val bars = remember(collapsedChart.series) { collapsedMoversBars(collapsedChart.series, maxDots = 5) }
-        val deltaText = remember(top.delta) { "+${formatCompactCount(top.delta)}" }
+        val bars = remember(collapsedChart.series, deltaMode) {
+            collapsedMoversBars(collapsedChart.series, maxDots = 5, deltaMode = deltaMode)
+        }
+        val metricText = remember(top, deltaMode) { primaryMetricLabel(top, deltaMode) }
         CollapsedMoversRow(
+            heading = spec.title,
             title = top.title.trim(),
-            deltaText = deltaText,
+            metricText = metricText,
             bars = bars,
             expanded = false,
             onClick = { onExpandedChange(true) },
@@ -192,12 +203,12 @@ internal fun MoversCollapsibleSection(
     val context = LocalContext.current
     val samplesById by produceState(
         initialValue = emptyMap<String, List<TimedScore>>(),
-        stories,
+        topStories,
         nowSec / 60,
         windowSec,
     ) {
         val since = nowSec - windowSec
-        val ids = stories.map { it.id }
+        val ids = topStories.map { it.id }
         value = withContext(Dispatchers.IO) {
             try {
                 SnapshotStore.get(context).samplesForIds(ids, since).mapValues { (_, samples) ->
@@ -210,15 +221,17 @@ internal fun MoversCollapsibleSection(
             }
         }
     }
-    val chart = remember(stories, samplesById, nowSec / 60, windowSec, deltaMode, mode) {
-        buildRealMovers(
-            stories = stories,
+    val chart = remember(topStories, feedId, samplesById, nowSec / 60, windowSec, deltaMode, mode, repoMetaById) {
+        buildTopOverview(
+            stories = topStories,
+            feedId = feedId,
             samplesById = samplesById,
             nowSec = nowSec,
             windowSec = windowSec,
-            plotLimit = 5,
             deltaMode = deltaMode,
             mode = mode,
+            repoMetaById = repoMetaById,
+            plotLimit = 5,
         )
     }
     if (chart.series.isEmpty()) return
@@ -237,8 +250,9 @@ internal fun MoversCollapsibleSection(
 
 @Composable
 private fun CollapsedMoversRow(
+    heading: String,
     title: String?,
-    deltaText: String?,
+    metricText: String?,
     bars: List<CollapsedMoverBar>,
     expanded: Boolean,
     onClick: () -> Unit,
@@ -247,13 +261,13 @@ private fun CollapsedMoversRow(
     val colors = MaterialTheme.colorScheme
     val isLight = colors.background.luminance() > 0.5f
     val description = buildString {
-        append("Movers")
+        append(heading)
         if (!title.isNullOrEmpty()) {
-            append(", ")
+            append(", number 1 ")
             append(title)
-            if (!deltaText.isNullOrEmpty()) {
+            if (!metricText.isNullOrEmpty()) {
                 append(" ")
-                append(deltaText)
+                append(metricText)
             }
         }
         append(if (expanded) ", collapse" else ", expand")
@@ -285,7 +299,7 @@ private fun CollapsedMoversRow(
                 )
             }
             Text(
-                "Movers",
+                heading,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
@@ -306,9 +320,9 @@ private fun CollapsedMoversRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (!deltaText.isNullOrEmpty()) {
+                if (!metricText.isNullOrEmpty()) {
                     Text(
-                        deltaText,
+                        metricText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = moverColor(0, isLight),
@@ -388,20 +402,20 @@ fun MoversChart(
         axisSpec?.let { Triple(it.startLabel, it.midLabel, it.endLabel) }
             ?: axisLabels(chart.windowStart, chart.windowEnd)
     }
-    val anyEstimated = series.any { !it.measured }
+    val anyEstimated = series.any { !it.measured || it.segmentMeasured.any { m -> !m } }
     val fillSeries = series.firstOrNull { it.id == selectedId } ?: series.firstOrNull()
     val peakLabel = remember(series, deltaMode) { peakLabel(series, deltaMode) }
     val subtitle = if (peakLabel != null) "$windowLabel · $peakLabel" else windowLabel
     val title = axisSpec?.title ?: moversChartTitle(chart.mode)
-    val topGain = series.firstOrNull()?.let { signedCompact(it.delta) }.orEmpty()
+    val topMetric = series.firstOrNull()?.let { primaryMetricLabel(it, deltaMode) }.orEmpty()
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
                 contentDescription = buildString {
-                    append("$title, ${series.size} stories, top $topGain, $windowLabel")
-                    if (anyEstimated) append(", estimated")
+                    append("$title, ${series.size} stories, top $topMetric, $windowLabel")
+                    if (anyEstimated) append(", includes estimated stretches")
                 }
             },
         shape = RoundedCornerShape(16.dp),
@@ -491,6 +505,7 @@ fun MoversChart(
                     MoverTimeRow(
                         series = s,
                         selected = s.id == (selectedId ?: fillSeries?.id),
+                        deltaMode = deltaMode,
                         isLight = isLight,
                         onClick = { onSelect(s) },
                     )
@@ -499,7 +514,7 @@ fun MoversChart(
 
             if (anyEstimated) {
                 Text(
-                    if (chartStyle == ChartStyle.DOTS) "Sparser dots are estimated" else "Dashed lines are estimated",
+                    if (chartStyle == ChartStyle.DOTS) "Softer curves are estimated" else "Dashed lines are estimated",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -558,7 +573,6 @@ private fun MoversDotMatrixCanvas(
             )
         }
         val selectedSeries = series.firstOrNull { it.id == selectedId } ?: series.first()
-        val selectedColorIdx = selectedSeries.colorIndex.floorMod(5)
 
         val x0 = windowStart.toFloat()
         val x1 = windowEnd.toFloat().coerceAtLeast(x0 + 1f)
@@ -611,10 +625,6 @@ private fun MoversDotMatrixCanvas(
             selBatch.clear()
             for (i in 0 until 5) dimBatches[i].clear()
 
-            var endpointX = Float.NaN
-            var endpointY = Float.NaN
-            var endpointColor = selectedSeries.colorIndex
-
             for (r in 0 until grid.rows) {
                 val cy = size.height - padY - (r + 0.5f) * cellH
                 for (c in 0 until grid.cols) {
@@ -629,24 +639,18 @@ private fun MoversDotMatrixCanvas(
                     val isSelected = (f and MoversDotFlags.SELECTED.toInt()) != 0
                     val isFill = (f and MoversDotFlags.FILL.toInt()) != 0
                     val isMeasured = (f and MoversDotFlags.MEASURED.toInt()) != 0
-                    val isEndpoint = (f and MoversDotFlags.ENDPOINT.toInt()) != 0
 
                     when {
                         isFill -> {
                             val verticalFrac = (r + 1f) / grid.rows
                             fillBatch.add(verticalFrac, cx, cy)
                         }
-                        isSelected && isEndpoint -> {
-                            endpointX = cx
-                            endpointY = cy
-                            endpointColor = cIdx
-                        }
                         isSelected -> {
                             selBatch.add(if (isMeasured) 1f else 0.35f, cx, cy)
                         }
                         else -> {
                             val slot = cIdx.floorMod(5)
-                            dimBatches[slot].add(if (isMeasured) 0.9f else 0.2f, cx, cy)
+                            dimBatches[slot].add(if (isMeasured) 0.9f else 0.25f, cx, cy)
                         }
                     }
                 }
@@ -660,43 +664,60 @@ private fun MoversDotMatrixCanvas(
                 { dotDiam * 0.55f },
             )
             // 2) Soft dotted fill under selected curve.
+            val fillMul = if (selectedSeries.measured) 1f else 0.72f
             fillBatch.flush(
                 this,
                 moverColor(selectedSeries.colorIndex, isLight),
-                { (if (isLight) 0.14f else 0.12f) + 0.24f * it },
-                { dotDiam * (0.58f + 0.14f * it) },
+                { ((if (isLight) 0.14f else 0.12f) + 0.22f * it) * fillMul },
+                { dotDiam * (0.56f + 0.14f * it) },
             )
-            // 3) Non-selected series curves (thinner & dimmer).
+            // 3) Non-selected series curves: clearly visible in their own colours (measured brighter than estimated).
             for (slot in 0 until 5) {
-                if (slot == selectedColorIdx && dimBatches[slot].size() > 0) {
-                    // Nothing to skip; if another series mapped to slot it draws here.
-                }
                 dimBatches[slot].flush(
                     this,
                     moverColor(slot, isLight),
-                    { 0.36f + 0.28f * it },
-                    { dotDiam * (0.68f + 0.14f * it) },
+                    { if (it > 0.5f) 0.86f else 0.62f },
+                    { if (it > 0.5f) dotDiam * 0.86f else dotDiam * 0.76f },
                 )
             }
             // 4) Selected curve (brightest & boldest).
             selBatch.flush(
                 this,
                 moverColor(selectedSeries.colorIndex, isLight),
-                { 0.65f + 0.35f * it },
-                { dotDiam * (0.92f + 0.16f * it) },
+                { if (it > 0.5f) 1.0f else 0.82f },
+                { if (it > 0.5f) dotDiam * 1.05f else dotDiam * 0.94f },
             )
-            // 5) Larger endpoint dot for selected curve.
-            if (endpointX.isFinite() && endpointY.isFinite()) {
-                val c = moverColor(endpointColor, isLight)
+            // 5) Distinct endpoint dots for ALL plotted curves (nudged on overlap so 5 colours are always countable).
+            val nonSelEnds = grid.endpoints.filter { !it.selected && it.col < maxRevealCol }
+            for (ep in nonSelEnds) {
+                val cx = padX + (ep.col + 0.5f) * cellW
+                val cy = size.height - padY - (ep.row + 0.5f) * cellH
+                val c = moverColor(ep.colorIndex, isLight)
                 drawCircle(
                     color = colors.surfaceContainerLow,
-                    radius = (dotDiam * 0.95f).coerceAtLeast(3.2.dp.toPx()),
-                    center = Offset(endpointX, endpointY),
+                    radius = (dotDiam * 0.76f).coerceAtLeast(2.4.dp.toPx()),
+                    center = Offset(cx, cy),
+                )
+                drawCircle(
+                    color = c.copy(alpha = if (ep.measured) 0.96f else 0.82f),
+                    radius = (dotDiam * 0.58f).coerceAtLeast(1.9.dp.toPx()),
+                    center = Offset(cx, cy),
+                )
+            }
+            val selEnds = grid.endpoints.filter { it.selected && it.col < maxRevealCol }
+            for (ep in selEnds) {
+                val cx = padX + (ep.col + 0.5f) * cellW
+                val cy = size.height - padY - (ep.row + 0.5f) * cellH
+                val c = moverColor(ep.colorIndex, isLight)
+                drawCircle(
+                    color = colors.surfaceContainerLow,
+                    radius = (dotDiam * 0.98f).coerceAtLeast(3.2.dp.toPx()),
+                    center = Offset(cx, cy),
                 )
                 drawCircle(
                     color = c,
-                    radius = (dotDiam * 0.72f).coerceAtLeast(2.4.dp.toPx()),
-                    center = Offset(endpointX, endpointY),
+                    radius = (dotDiam * 0.74f).coerceAtLeast(2.4.dp.toPx()),
+                    center = Offset(cx, cy),
                 )
             }
         }
@@ -915,17 +936,20 @@ private fun ModeChip(
     )
 }
 
-/** Tight legend row with a small row of 3 dots in the story's colour and its real gain. */
+/** Tight legend row numbered #1-#5 matching the list below, with colour swatch and honest metrics. */
 @Composable
 private fun MoverTimeRow(
     series: MoverSeries,
     selected: Boolean,
+    deltaMode: Boolean,
     isLight: Boolean,
     onClick: () -> Unit,
 ) {
     val swatch = moverColor(series.colorIndex, isLight)
     val colors = MaterialTheme.colorScheme
-    val deltaLabel = signedCompact(series.delta)
+    val primary = primaryMetricLabel(series, deltaMode)
+    val secondary = secondaryMetricLabel(series, deltaMode)
+    val showEst = !series.measured && series.hasGain
     Row(
         Modifier
             .fillMaxWidth()
@@ -934,17 +958,25 @@ private fun MoverTimeRow(
             .background(if (selected) swatch.copy(alpha = 0.14f) else Color.Transparent)
             .semantics {
                 contentDescription = buildString {
-                    append(series.title)
-                    append(", ")
-                    append(deltaLabel)
-                    if (!series.measured) append(", estimated")
+                    append("Number ${series.rank}, ${series.title}")
+                    if (primary.isNotEmpty()) append(", $primary")
+                    if (!secondary.isNullOrEmpty()) append(", $secondary")
+                    if (showEst) append(", estimated")
                 }
             }
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Canvas(Modifier.width(18.dp).height(6.dp)) {
+        Text(
+            "#${series.rank}",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = swatch,
+            maxLines = 1,
+            modifier = Modifier.width(20.dp),
+        )
+        Canvas(Modifier.width(16.dp).height(6.dp)) {
             val r = if (selected) 2.2.dp.toPx() else 1.7.dp.toPx()
             val cy = size.height / 2f
             val step = size.width / 3f
@@ -962,20 +994,54 @@ private fun MoverTimeRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (!series.measured) {
+        if (showEst) {
             Text(
                 "est.",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (!secondary.isNullOrEmpty()) {
+            Text(
+                secondary,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
             )
         }
         Text(
-            deltaLabel,
+            primary,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = swatch,
             maxLines = 1,
         )
+    }
+}
+
+private fun primaryMetricLabel(series: MoverSeries, deltaMode: Boolean): String = if (series.isGithub) {
+    when {
+        !series.hasGain -> "${formatCompactCount(series.currentScore)}★"
+        deltaMode -> signedCompact(series.delta)
+        else -> "${formatCompactCount(series.currentScore)}★"
+    }
+} else {
+    if (deltaMode) signedCompact(series.delta) else formatPoints(series.currentScore)
+}
+
+private fun secondaryMetricLabel(series: MoverSeries, deltaMode: Boolean): String? = if (series.isGithub) {
+    when {
+        !series.hasGain -> null
+        deltaMode && series.currentScore >= 1.0 -> "${formatCompactCount(series.currentScore)}★"
+        !deltaMode && series.delta >= 1.0 -> signedCompact(series.delta)
+        else -> null
+    }
+} else {
+    when {
+        !deltaMode && series.delta >= 1.0 -> signedCompact(series.delta)
+        deltaMode && series.currentScore >= 1.0 -> formatPoints(series.currentScore)
+        else -> null
     }
 }
 

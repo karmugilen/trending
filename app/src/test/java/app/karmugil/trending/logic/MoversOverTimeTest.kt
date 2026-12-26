@@ -389,7 +389,7 @@ class MoversOverTimeTest {
             heat = 3.0,
             extra = 420.0,
             score = 420.0,
-            spark = listOf(100.0, 200.0, 420.0),
+            spark = emptyList(),
         )
         val growth = growthSeries(s, now, allowEstimate = true)
         val chart = buildMoversOverTime(
@@ -579,31 +579,162 @@ class MoversOverTimeTest {
     @Test
     fun moversAxisSpec_followsActiveFeedWithoutLeakingHnMode() {
         val ghToday = moversAxisSpec(FeedId.GITHUB, mode = Mode.NEW, hours = 1)
-        assertEquals("Gainers today", ghToday.title)
+        assertEquals("Top 5 today", ghToday.title)
         assertEquals("today → now", ghToday.windowSubtitle)
         assertEquals("24h", ghToday.startLabel)
         assertEquals("12h", ghToday.midLabel)
         assertEquals(86_400L, ghToday.windowSec)
 
         val ghWeek = moversAxisSpec(FeedId.GITHUB, mode = Mode.NEW, hours = 6)
-        assertEquals("Gainers this week", ghWeek.title)
+        assertEquals("Top 5 this week", ghWeek.title)
         assertEquals("7d → now", ghWeek.windowSubtitle)
         assertEquals("7d", ghWeek.startLabel)
 
         val ghMonth = moversAxisSpec(FeedId.GITHUB, mode = Mode.HOT, hours = 24)
-        assertEquals("Gainers this month", ghMonth.title)
+        assertEquals("Top 5 this month", ghMonth.title)
         assertEquals("30d → now", ghMonth.windowSubtitle)
         assertEquals("30d", ghMonth.startLabel)
 
         val spikes12 = moversAxisSpec(FeedId.HN, mode = Mode.SPIKES, hours = 1, spikesCreatedWithin = 12)
-        assertEquals("Spikes over time", spikes12.title)
+        assertEquals("Spikes 5 · 12h", spikes12.title)
         assertEquals("12h → now", spikes12.windowSubtitle)
         assertEquals("12h", spikes12.startLabel)
         assertEquals("6h", spikes12.midLabel)
 
         val hn1h = moversAxisSpec(FeedId.HN, mode = Mode.NEW, hours = 1)
-        assertEquals("New over time", hn1h.title)
+        assertEquals("New 5 · 1h", hn1h.title)
         assertEquals("1h → now", hn1h.windowSubtitle)
         assertEquals("30m", hn1h.midLabel)
+
+        val hnTop24 = moversAxisSpec(FeedId.HN, mode = Mode.HOT, hours = 24)
+        assertEquals("Top 5 · 24h", hnTop24.title)
+
+        val hnRising24 = moversAxisSpec(FeedId.HN, mode = Mode.RISING, hours = 24)
+        assertEquals("Rising 5 · 24h", hnRising24.title)
+
+        // Fewer than 5 stories reflects actual count.
+        assertEquals("Top 3 today", moversAxisSpec(FeedId.GITHUB, mode = Mode.HOT, hours = 1, count = 3).title)
+    }
+
+    @Test
+    fun buildTopOverview_matchesExactTop5IdsAndOrderForEveryHnSortAndGitHub() {
+        val hnStories = listOf(
+            story("hn:first", score = 12.0, heat = 2.0, t = now - 600L),
+            story("hn:second", score = 900.0, heat = 5.0, t = now - 10_000L),
+            story("hn:third", score = 45.0, heat = 120.0, t = now - 1_200L),
+            story("hn:fourth", score = 3.0, heat = 1.0, t = now - 300L),
+            story("hn:fifth", score = 400.0, heat = 15.0, t = now - 5_000L),
+            story("hn:sixth", score = 9999.0, heat = 999.0, t = now - 100L),
+        )
+        val expectedHnIds = hnStories.take(5).map { it.id }
+
+        // Every HN sort preserves exact visible list order (#1..#5) without re-sorting!
+        for (mode in Mode.entries) {
+            val chart = buildTopOverview(
+                stories = hnStories,
+                feedId = FeedId.HN,
+                samplesById = emptyMap(),
+                nowSec = now,
+                windowSec = windowSec,
+                deltaMode = false,
+                mode = mode,
+            )
+            assertEquals("Mode $mode must keep exact top-5 ids & order", expectedHnIds, chart.series.map { it.id })
+            assertEquals(listOf(1, 2, 3, 4, 5), chart.series.map { it.rank })
+        }
+
+        // GitHub preserves exact merged list order (including #1 anomalyco/bloodshot with gh:* id + Trendshift meta,
+        // and a repo with no known gain).
+        val ghStories = listOf(
+            story("gh:101", title = "anomalyco/bloodshot", score = 2_400.0, t = now - 300L),
+            story("gh:102", title = "org/nogain", score = 505_000.0, t = now - 300L),
+            story("ts:1:103", title = "org/shift", score = 9_000.0, extra = 1_500.0, t = now - 30 * 86_400L),
+            story("gh:104", title = "org/fresh", score = 400.0, t = now - 300L).copy(createdAt = now - 3_600L),
+            story("gh:105", title = "org/aged", score = 36_500.0, t = now - 300L).copy(createdAt = now - 365 * 86_400L),
+            story("gh:106", title = "org/sixth", score = 999_999.0, t = now - 300L),
+        )
+        val ghMeta = mapOf(
+            "gh:101" to MergedRepoMeta(
+                canonicalKey = "anomalyco/bloodshot",
+                sources = listOf(GitHubSourceTag.TRENDING, GitHubSourceTag.TRENDSHIFT),
+                aliasIds = setOf("gh:101", "ts:1:999"),
+                bestRank = 0,
+                starsGained = 1_800.0,
+                fromTrendshift = true,
+            ),
+        )
+        val ghChart = buildTopOverview(
+            stories = ghStories,
+            feedId = FeedId.GITHUB,
+            samplesById = emptyMap(),
+            nowSec = now,
+            windowSec = 86_400L,
+            deltaMode = true,
+            repoMetaById = ghMeta,
+        )
+        assertEquals(ghStories.take(5).map { it.id }, ghChart.series.map { it.id })
+        assertEquals(listOf(1, 2, 3, 4, 5), ghChart.series.map { it.rank })
+        // #1 keeps its Trendshift period gain.
+        assertTrue(ghChart.series[0].hasGain)
+        assertEquals(1_800.0, ghChart.series[0].delta, 0.5)
+        // #2 has no known gain: stays in row #2 with star total and hasGain = false (no "+N").
+        assertFalse(ghChart.series[1].hasGain)
+        assertEquals(505_000.0, ghChart.series[1].currentScore, 0.01)
+    }
+
+    @Test
+    fun buildTopOverview_hnCurveBuildsFromPostTimeAndSnapshotsAndInterpolatesOlderThanWindow() {
+        val winSec = 6 * 3_600L // 6h window
+        val winStart = now - winSec
+
+        // 1) Story posted 2h ago with NO snapshots -> starts at (post time, 1), nothing before, marked est.
+        val youngNoSnap = story("hn:young", score = 240.0, t = now - 2 * 3_600L)
+        // 2) Story posted 4h ago WITH recorded snapshots -> starts at (post time, 1), visits snapshots, NOT est.
+        val withSnaps = story("hn:snaps", score = 500.0, t = now - 4 * 3_600L)
+        val snapMap = mapOf(
+            "hn:snaps" to samples(
+                now - 3 * 3_600L to 120.0,
+                now - 1 * 3_600L to 410.0,
+            ),
+        )
+        // 3) Story older than window (posted 12h ago, score 121) -> starts at windowStart with interpolated score ~61!
+        val older = story("hn:old", score = 121.0, t = now - 12 * 3_600L)
+
+        val chart = buildTopOverview(
+            stories = listOf(youngNoSnap, withSnaps, older),
+            feedId = FeedId.HN,
+            samplesById = snapMap,
+            nowSec = now,
+            windowSec = winSec,
+            deltaMode = false,
+            mode = Mode.HOT,
+        )
+
+        val sYoung = chart.series[0]
+        assertFalse("zero snapshots -> est.", sYoung.measured)
+        assertEquals(now - 2 * 3_600L, sYoung.points.first().t)
+        assertEquals(1.0, sYoung.points.first().score, 0.01)
+        assertEquals(now, sYoung.points.last().t)
+        assertEquals(240.0, sYoung.points.last().score, 0.01)
+        assertEquals(239.0, sYoung.delta, 0.01)
+        assertEquals(listOf(false), sYoung.segmentMeasured)
+
+        val sSnaps = chart.series[1]
+        assertTrue("has snapshots -> not est.", sSnaps.measured)
+        assertEquals(4, sSnaps.points.size) // post, snap1, snap2, now
+        assertEquals(now - 4 * 3_600L, sSnaps.points[0].t)
+        assertEquals(1.0, sSnaps.points[0].score, 0.01)
+        assertEquals(120.0, sSnaps.points[1].score, 0.01)
+        assertEquals(410.0, sSnaps.points[2].score, 0.01)
+        assertEquals(500.0, sSnaps.points[3].score, 0.01)
+        // First segment (post -> snap1) is interpolated (false); snap1 -> snap2 and snap2 -> now are measured (true).
+        assertEquals(listOf(false, true, true), sSnaps.segmentMeasured)
+
+        val sOlder = chart.series[2]
+        assertFalse(sOlder.measured)
+        assertEquals(winStart, sOlder.points.first().t)
+        assertEquals(61.0, sOlder.points.first().score, 0.1) // halfway between (now-12h, 1) and (now, 121)
+        assertEquals(121.0, sOlder.points.last().score, 0.01)
+        assertEquals(60.0, sOlder.delta, 0.1)
     }
 }

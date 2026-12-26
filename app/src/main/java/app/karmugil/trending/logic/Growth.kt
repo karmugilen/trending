@@ -69,33 +69,52 @@ fun compactMeasuredGrowth(story: Story, nowSec: Long): GrowthSeries? {
 
 /**
  * Prefer real spark history from on-device score snapshots (Rust [Story.spark]);
- * otherwise estimate when score/heat/period gain is meaningful and [allowEstimate]
- * is true ([ChartMethod.ESTIMATE]). Spikes keeps estimates until history builds up.
+ * otherwise estimate when a genuine gain is known and [allowEstimate] is true.
+ *
+ * For GitHub repositories (`gh:*` / `ts:*`), total star count (`story.score`) is
+ * NEVER used as gain unless passed explicitly via [knownGain] (e.g., a repo
+ * genuinely created within the active period or carrying a reported period gain).
  */
-fun growthSeries(story: Story, nowSec: Long, allowEstimate: Boolean = true): GrowthSeries {
-    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
-        if (!allowEstimate) return GrowthSeries.EMPTY
-        // Period-based feeds (GH Trending HTML / Trendshift) chart period star gain, never total stars.
-        if (story.id.startsWith("ts:")) {
-            if (!story.extra.isFinite() || story.extra < 1.0) return GrowthSeries.EMPTY
-        } else if (story.extra < 1.0 && story.score < 1.0 && story.heat < 1.0) {
-            return GrowthSeries.EMPTY
-        }
-        return trendingGrowthSeries(story)
-    }
-
+fun growthSeries(
+    story: Story,
+    nowSec: Long,
+    allowEstimate: Boolean = true,
+    knownGain: Double? = null,
+): GrowthSeries {
     fun fromCumulative(pts: List<Float>, measured: Boolean): GrowthSeries {
         if (pts.size < 2) return GrowthSeries(emptyList(), emptyList(), emptyList(), 0f, measured)
         val rates = List(pts.size) { i ->
-            if (i == 0) pts[0].coerceAtLeast(0f)
+            if (i == 0) 0f
             else (pts[i] - pts[i - 1]).coerceAtLeast(0f)
         }
         return withSpikes(pts, rates, measured)
     }
 
-    val gain = story.score.toFloat().coerceAtLeast(0f)
+    val github = isGithubStory(story)
+    if (github) {
+        // 1) Real recorded snapshots on the repo (observed delta, never total stars).
+        if (story.spark.size >= 2) {
+            val pts = story.spark.filter { it.isFinite() && it >= 0.0 }.map { it.toFloat() }
+            if (pts.size >= 2 && (pts.last() - pts.first()) >= 1f) {
+                return fromCumulative(pts, measured = true)
+            }
+        }
+        if (!allowEstimate) return GrowthSeries.EMPTY
 
-    // Trust history only when the span is a meaningful share of the score.
+        // 2) Only estimate when a genuine period gain is known (never raw total stars).
+        val periodGain = when {
+            knownGain != null && knownGain.isFinite() && knownGain >= 1.0 -> knownGain
+            (story.id.startsWith("ts:") || story.id.startsWith("gh:trending:")) &&
+                story.extra.isFinite() && story.extra >= 1.0 -> story.extra
+            else -> null
+        } ?: return GrowthSeries.EMPTY
+
+        return trendingGrowthSeriesForGain(story, periodGain.toFloat())
+    }
+
+    val gain = (knownGain ?: story.score).toFloat().coerceAtLeast(0f)
+
+    // Trust HN history when the span is a meaningful share of the score.
     // Recent-only samples (flat high line, tiny tip delta) fall through to estimate.
     if (story.spark.size >= 2 && gain > 0f) {
         val pts = story.spark.map { it.toFloat().coerceAtLeast(0f) }
@@ -110,13 +129,12 @@ fun growthSeries(story: Story, nowSec: Long, allowEstimate: Boolean = true): Gro
         return GrowthSeries.EMPTY
     }
 
-    // Meaningful enough to draw: points/stars or heat.
+    // Meaningful enough to draw: points or heat.
     if (gain < 1f && story.heat < 1.0 && story.extra < 1.0) {
         return GrowthSeries.EMPTY
     }
 
     val ageSec = if (story.t > 0L) (nowSec - story.t).coerceAtLeast(0L) else 0L
-    // Unknown age: still chart from score using a short synthetic window.
     if (story.t <= 0L || ageSec < 60L) {
         if (gain < 1f) return GrowthSeries.EMPTY
         return scaleRates(syntheticRates(story, ageH = 6.0), gain, measured = false)
@@ -172,29 +190,20 @@ private fun syntheticRates(story: Story, ageH: Double): FloatArray {
 }
 
 /**
- * GitHub Trending has no post time — only total stars + period gain.
- * Pick a distinct silhouette per repo from burstiness + id so charts
- * are not the same curve scaled up.
+ * Build a deterministic estimated period-gain curve for a GitHub repository.
+ * Never uses total star count as gain.
  */
-private fun trendingGrowthSeries(story: Story): GrowthSeries {
-    val period = story.extra.toFloat().coerceAtLeast(0f)
+private fun trendingGrowthSeriesForGain(story: Story, gain: Float): GrowthSeries {
+    if (!gain.isFinite() || gain < 1f) return GrowthSeries.EMPTY
     val total = story.score.toFloat().coerceAtLeast(0f)
-    val gain = when {
-        period > 0f -> period
-        story.id.startsWith("ts:") -> 0f
-        total > 0f -> total.coerceAtMost(500f)
-        else -> 0f
-    }
-    if (gain <= 0f) return GrowthSeries.EMPTY
-
-    val seed = storyFingerprint(story.id + "|" + story.meta + "|" + period.toInt() + "|" + total.toInt())
-    val burstiness = if (total > 0f) (period / total).coerceIn(0f, 2f) else 0.4f
+    val seed = storyFingerprint(story.id + "|" + story.meta + "|" + gain.toInt() + "|" + total.toInt())
+    val burstiness = if (total > 0f) (gain / total).coerceIn(0f, 2f) else 0.4f
     // 5 clearly different silhouettes, chosen by data + id.
     val profile = when {
         burstiness >= 0.45f -> 0 // late rocket
         burstiness >= 0.18f -> 1 // mid surge
         burstiness >= 0.06f -> 2 // early then taper
-        period >= 5000f -> 3 // double hump (big movers)
+        gain >= 5000f -> 3 // double hump (big movers)
         else -> 4 // steady grind
     }.let { base -> (base + seed.int(0, 5)) % 5 }
 

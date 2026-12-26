@@ -363,6 +363,7 @@ internal object TrendingCoreJson {
         spark = doubles(item, "spark"),
         affectsStack = optText(item, "affects_stack"),
         crossSource = item.optBoolean("cross_source", false),
+        createdAt = item.optLong("created_at", 0L),
     )
 
     fun decodeStories(json: JSONObject, key: String): List<Story> =

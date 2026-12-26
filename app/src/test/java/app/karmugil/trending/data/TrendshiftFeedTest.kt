@@ -51,4 +51,14 @@ class TrendshiftFeedTest {
         // Wrong period must not reuse the monthly cache.
         assertEquals(null, TrendshiftFeedClient.parseCached(wrapped, hours = 1))
     }
+
+    @Test
+    fun missingCreatedAtLeavesZeroInsteadOfFetchTime() {
+        val html = """prefix \"initialData\":[{\"full_name\":\"org/no-date\",\"repository_stars\":1200,\"repository_stars_gained\":90}] suffix"""
+        val feed = TrendshiftFeedClient.parse(html, fetchedSec = 1_700_000_000L, hours = 1)
+        val repo = feed.shown.single()
+        assertEquals(0L, repo.t)
+        assertEquals(0L, repo.createdAt)
+        assertEquals(90.0, repo.extra, 0.01)
+    }
 }

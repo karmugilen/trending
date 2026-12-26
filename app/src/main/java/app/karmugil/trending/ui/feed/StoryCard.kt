@@ -84,15 +84,16 @@ import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.Mode
-import app.karmugil.trending.logic.Source
+import app.karmugil.trending.logic.RepoGainSource
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.StoryBadge
 import app.karmugil.trending.logic.cardTitleMaxLines
 import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
-import app.karmugil.trending.logic.hasPeriodStarGain
 import app.karmugil.trending.logic.isCriticalStory
 import app.karmugil.trending.logic.repoDescriptionLine
+import app.karmugil.trending.logic.repoDisplayCreatedAt
+import app.karmugil.trending.logic.resolveRepoGain
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
 import app.karmugil.trending.logic.willShowGrowthChart
@@ -123,6 +124,7 @@ internal fun StoryCard(
     chartMethod: ChartMethod,
     maxListGain: Double = 0.0,
     repoMeta: MergedRepoMeta? = null,
+    periodSec: Long = 86_400L,
     read: Boolean,
     saved: Boolean,
     highlight: Boolean = false,
@@ -150,11 +152,24 @@ internal fun StoryCard(
             else -> ui.feedId.isHn
         }
     }
-    val starsGained = remember(story.id, story.extra, repoMeta) {
-        repoMeta?.starsGained ?: if (hasPeriodStarGain(story) && story.extra >= 1.0) story.extra else null
+    val repoGain = remember(
+        story.id, story.spark, story.score, story.extra, story.createdAt,
+        repoMeta, ui.nowSec / 60, periodSec, hn,
+    ) {
+        if (!hn) resolveRepoGain(story, repoMeta, ui.nowSec, periodSec) else null
+    }
+    val starsGained = remember(repoGain) {
+        val g = repoGain ?: return@remember null
+        if (g.hasChart && g.source != RepoGainSource.AVERAGE_FROM_AGE) g.gain else null
+    }
+    val displayCreatedAt = remember(story.id, story.t, story.createdAt, repoMeta) {
+        repoDisplayCreatedAt(story, repoMeta)
     }
     val ghSourceLabel = remember(repoMeta, hn) {
-        if (!hn) repoMeta?.sourceBadgeText()?.takeIf { it.isNotEmpty() } else null
+        if (!hn) repoMeta?.shortSourceLabel()?.takeIf { it.isNotEmpty() } else null
+    }
+    val ghFullSourceLabel = remember(repoMeta, hn) {
+        if (!hn) repoMeta?.fullSourceLabel()?.takeIf { it.isNotEmpty() } else null
     }
     val spikeSourceLabel = remember(story.id, ui.spikes) {
         spikeSourceLabelFor(story, ui.spikes)
@@ -199,8 +214,8 @@ internal fun StoryCard(
 
     val chartShowsGain = remember(
         story.id, story.spark, story.sparkline, story.score, story.extra,
-        story.meta, story.heat, story.flags, story.t,
-        chartStyle, chartMethod, ui.nowSec / 60, maxListGain, compact,
+        story.meta, story.heat, story.flags, story.t, story.createdAt,
+        chartStyle, chartMethod, ui.nowSec / 60, maxListGain, compact, repoMeta, periodSec,
     ) {
         willShowGrowthChart(
             story = story,
@@ -209,6 +224,8 @@ internal fun StoryCard(
             nowSec = ui.nowSec,
             maxListGain = maxListGain,
             compact = compact,
+            repoMeta = repoMeta,
+            periodSec = periodSec,
         )
     }
 
@@ -444,8 +461,12 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
+                        repoMeta = repoMeta,
+                        periodSec = periodSec,
+                        displayCreatedAt = displayCreatedAt,
                         starsGained = starsGained,
                         ghSourceLabel = ghSourceLabel,
+                        ghFullSourceLabel = ghFullSourceLabel,
                         spikeSourceLabel = spikeSourceLabel,
                         badges = badges,
                         pulseState = pulseState,
@@ -467,8 +488,12 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
+                        repoMeta = repoMeta,
+                        periodSec = periodSec,
+                        displayCreatedAt = displayCreatedAt,
                         starsGained = starsGained,
                         ghSourceLabel = ghSourceLabel,
+                        ghFullSourceLabel = ghFullSourceLabel,
                         badges = badges,
                         pulseState = pulseState,
                         read = read,
@@ -495,8 +520,12 @@ private fun CompactCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
+    repoMeta: MergedRepoMeta?,
+    periodSec: Long,
+    displayCreatedAt: Long?,
     starsGained: Double?,
     ghSourceLabel: String?,
+    ghFullSourceLabel: String?,
     spikeSourceLabel: String?,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
@@ -524,20 +553,26 @@ private fun CompactCardBody(
             }.joinToString(" · ").ifEmpty { "github.com" }
         }
     }
+    val siteA11yText = remember(story.meta, hn, ghFullSourceLabel, siteText) {
+        if (!hn && !ghFullSourceLabel.isNullOrEmpty() && ghFullSourceLabel != ghSourceLabel) {
+            buildList {
+                add(ghFullSourceLabel)
+                if (story.meta.isNotEmpty()) add(story.meta)
+            }.joinToString(", ")
+        } else null
+    }
     val statsText = remember(
-        story.t, story.score, story.extra, story.heat,
-        hn, starsGained, chartShowsGain, ui.nowSec / 60, ui.mode,
+        displayCreatedAt, story.score,
+        hn, starsGained, chartShowsGain, ui.nowSec / 60,
     ) {
         buildList {
-            if (story.t > 0 && !story.id.startsWith("ts:")) add(shortAge(story.t, ui.nowSec))
+            if (displayCreatedAt != null && displayCreatedAt > 0L) add(shortAge(displayCreatedAt, ui.nowSec))
             if (hn) {
                 add(formatPoints(story.score))
             } else {
                 add("${TrendingCore.fmtCompact(story.score)}★")
                 if (!chartShowsGain && starsGained != null && starsGained >= 1.0) {
                     add("+${TrendingCore.fmtCompact(starsGained)}★")
-                } else if (!chartShowsGain && story.heat >= 1 && story.has(Flags.RISING)) {
-                    add("${TrendingCore.fmtCompact(story.heat)}★/h")
                 }
             }
         }.joinToString(" · ")
@@ -588,7 +623,15 @@ private fun CompactCardBody(
                         color = faded,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(
+                                if (siteA11yText != null) {
+                                    Modifier.semantics { contentDescription = siteA11yText }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                 }
                 if (statsText.isNotEmpty()) {
@@ -633,6 +676,9 @@ private fun CompactCardBody(
                 trackColor = colors.onSurfaceVariant.copy(alpha = if (read) 0.10f else 0.14f),
                 maxListGain = maxListGain,
                 compact = true,
+                repoMeta = repoMeta,
+                periodSec = periodSec,
+                read = read,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
@@ -645,8 +691,12 @@ private fun ComfortableCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
+    repoMeta: MergedRepoMeta?,
+    periodSec: Long,
+    displayCreatedAt: Long?,
     starsGained: Double?,
     ghSourceLabel: String?,
+    ghFullSourceLabel: String?,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
     read: Boolean,
@@ -663,7 +713,7 @@ private fun ComfortableCardBody(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val meta = remember(story.domain, story.meta, story.t, hn, ghSourceLabel, ui.nowSec / 60) {
+    val meta = remember(story.domain, story.meta, displayCreatedAt, hn, ghSourceLabel, ui.nowSec / 60) {
         buildList {
             if (hn) {
                 if (story.domain.isNotEmpty()) add(story.domain) else add("Hacker News")
@@ -672,8 +722,17 @@ private fun ComfortableCardBody(
                 if (!ghSourceLabel.isNullOrEmpty()) add(ghSourceLabel)
                 if (story.meta.isNotEmpty()) add(story.meta)
             }
-            if (story.t > 0 && !story.id.startsWith("ts:")) add(agoPhrase(story.t, ui.nowSec))
+            if (displayCreatedAt != null && displayCreatedAt > 0L) add(agoPhrase(displayCreatedAt, ui.nowSec))
         }.joinToString(" · ")
+    }
+    val metaA11y = remember(story.meta, displayCreatedAt, hn, ghFullSourceLabel, ghSourceLabel, ui.nowSec / 60) {
+        if (!hn && !ghFullSourceLabel.isNullOrEmpty() && ghFullSourceLabel != ghSourceLabel) {
+            buildList {
+                add(ghFullSourceLabel)
+                if (story.meta.isNotEmpty()) add(story.meta)
+                if (displayCreatedAt != null && displayCreatedAt > 0L) add(agoPhrase(displayCreatedAt, ui.nowSec))
+            }.joinToString(", ")
+        } else null
     }
     val saveScale by animateFloatAsState(
         targetValue = if (saved) 1.18f else 1.0f,
@@ -700,6 +759,11 @@ private fun ComfortableCardBody(
                 color = faded,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (metaA11y != null) {
+                    Modifier.semantics { contentDescription = metaA11y }
+                } else {
+                    Modifier
+                },
             )
         }
         if (badges.isNotEmpty() && !read) {
@@ -773,10 +837,10 @@ private fun ComfortableCardBody(
                     )
                 }
             }
-            if (story.heat >= 1 && ((hn && ui.mode == Mode.RISING) || story.has(Flags.RISING))) {
+            if (hn && story.heat >= 1 && (ui.mode == Mode.RISING || story.has(Flags.RISING))) {
                 StatChip(
                     icon = AppIcons.TrendingUp,
-                    text = if (hn) "${TrendingCore.fmtCompact(story.heat)} pts/h" else "${TrendingCore.fmtCompact(story.heat)}★/h",
+                    text = "${TrendingCore.fmtCompact(story.heat)} pts/h",
                     tint = if (read) faded else colors.primary,
                 )
             }
@@ -813,6 +877,9 @@ private fun ComfortableCardBody(
                 trackColor = colors.onSurfaceVariant.copy(alpha = if (read) 0.10f else 0.14f),
                 maxListGain = maxListGain,
                 compact = false,
+                repoMeta = repoMeta,
+                periodSec = periodSec,
+                read = read,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }

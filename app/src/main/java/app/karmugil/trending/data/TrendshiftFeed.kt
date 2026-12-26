@@ -91,9 +91,9 @@ object TrendshiftFeedClient {
             val obj = items.optJSONObject(i) ?: continue
             val fullName = optText(obj, "full_name").trim()
             if (fullName.isEmpty() || !fullName.contains('/')) continue
-            val stars = obj.optDouble("repository_stars", 0.0)
-            val gained = obj.optDouble("repository_stars_gained", 0.0)
-            val forksGained = obj.optDouble("repository_forks_gained", 0.0)
+            val stars = obj.optDouble("repository_stars", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
+            val gained = obj.optDouble("repository_stars_gained", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
+            val forksGained = obj.optDouble("repository_forks_gained", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
             // Trendshift-style: star gains dominate; forks add a light second signal.
             val heat = when {
                 gained > 0.0 -> gained + forksGained * 0.35
@@ -133,9 +133,10 @@ object TrendshiftFeedClient {
                 blurb = if (tagLabel.isEmpty()) blurb else {
                     if (blurb.isEmpty()) tagLabel else "$blurb\n$tagLabel"
                 },
-                t = if (created > 0L) created else fetchedSec,
+                t = created,
                 heat = heat,
                 domain = "trendshift.io",
+                createdAt = created,
             )
             stories.add(story)
             peak = maxOf(peak, stars)

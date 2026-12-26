@@ -226,4 +226,141 @@ class GitHubMergeTest {
         assertEquals(1, ghMerged.sinceLastLookCount)
         assertEquals(listOf("gh:fresh"), ghMerged.feed.shown.map { it.id })
     }
+
+    @Test
+    fun repoDisplayCreatedAt_showsOnlyVerifiedCreationDateNeverPushOrFetchTime() {
+        val created = now - 365L * 86_400L
+        // Legacy gh:* with only pushed_at in `t` and createdAt == 0 -> hidden (null).
+        val pushedOnly = repo(id = "gh:1", title = "org/old", t = now - 180L)
+        assertNull(repoDisplayCreatedAt(pushedOnly))
+
+        // Updated gh:* with real createdAt preserved separately from pushed_at -> returns createdAt.
+        val withCreated = pushedOnly.copy(createdAt = created)
+        assertEquals(created, repoDisplayCreatedAt(withCreated))
+
+        // Trendshift with real repository_created_at -> returns it; without (t == 0) -> null.
+        val tsWithCreated = repo(id = "ts:1:5", title = "org/ts", t = created).copy(createdAt = created)
+        assertEquals(created, repoDisplayCreatedAt(tsWithCreated))
+        val tsMissingCreated = repo(id = "ts:1:6", title = "org/ts-none", t = 0L)
+        assertNull(repoDisplayCreatedAt(tsMissingCreated))
+
+        // HN story still uses its post time `t`.
+        val hn = repo(id = "hn:99", title = "Show HN", url = "https://example.com", t = now - 7_200L)
+        assertEquals(now - 7_200L, repoDisplayCreatedAt(hn))
+    }
+
+    @Test
+    fun resolveRepoGain_followsBestDataFirstAcrossAllFiveTiers() {
+        val periodSec = 86_400L
+        // Tier 1: real snapshots win over everything else.
+        val t1 = repo(id = "gh:t1", title = "a/snap", score = 50_000.0, spark = listOf(49_800.0, 50_000.0))
+        val r1 = resolveRepoGain(t1, nowSec = now, periodSec = periodSec)
+        assertEquals(RepoGainSource.SNAPSHOTS, r1.source)
+        assertEquals(200.0, r1.gain!!, 0.01)
+        assertTrue(r1.measured)
+
+        // Tier 2: reported period gain (Trendshift / merged card like anomalyco/bloodshot).
+        val t2 = repo(id = "gh:t2", title = "anomalyco/bloodshot", score = 12_000.0)
+        val t2Meta = MergedRepoMeta(
+            canonicalKey = "anomalyco/bloodshot",
+            sources = listOf(GitHubSourceTag.TRENDING, GitHubSourceTag.TRENDSHIFT),
+            aliasIds = setOf("gh:t2", "ts:1:99"),
+            bestRank = 0,
+            starsGained = 2_400.0,
+            fromTrendshift = true,
+        )
+        val r2 = resolveRepoGain(t2, t2Meta, nowSec = now, periodSec = periodSec)
+        assertEquals(RepoGainSource.REPORTED_PERIOD, r2.source)
+        assertEquals(2_400.0, r2.gain!!, 0.01)
+        assertFalse(r2.measured)
+
+        // Tier 3: repo genuinely created within the period -> total stars IS the period gain.
+        val t3 = repo(id = "gh:t3", title = "a/fresh", score = 850.0, t = now - 600L).copy(createdAt = now - 10_800L)
+        val r3 = resolveRepoGain(t3, nowSec = now, periodSec = periodSec)
+        assertEquals(RepoGainSource.CREATED_IN_PERIOD, r3.source)
+        assertEquals(850.0, r3.gain!!, 0.01)
+
+        // Tier 4: older repo with real creation date -> average (stars / age * period), NEVER total stars!
+        val t4 = repo(id = "gh:t4", title = "mega/ten-years", score = 500_000.0, t = now - 300L)
+            .copy(createdAt = now - 1_000L * 86_400L)
+        val r4 = resolveRepoGain(t4, nowSec = now, periodSec = periodSec)
+        assertEquals(RepoGainSource.AVERAGE_FROM_AGE, r4.source)
+        assertEquals(500.0, r4.gain!!, 0.1) // 500_000 / 1000 days = 500/day, NOT 500k!
+
+        // Tier 5: no snapshots, no reported gain, no creation date -> NONE ("no history yet").
+        val t5 = repo(id = "gh:t5", title = "old/nodate", score = 500_000.0, t = now - 300L)
+        val r5 = resolveRepoGain(t5, nowSec = now, periodSec = periodSec)
+        assertEquals(RepoGainSource.NONE, r5.source)
+        assertNull(r5.gain)
+        assertFalse(r5.hasChart)
+    }
+
+    @Test
+    fun shortSourceLabel_shortensMultipleSourcesWhileKeepingFullLabel() {
+        val one = MergedRepoMeta("a/b", listOf(GitHubSourceTag.TRENDING), setOf("gh:1"), 0)
+        assertEquals("Trending", one.shortSourceLabel())
+        assertEquals("Trending", one.fullSourceLabel())
+
+        val two = MergedRepoMeta("a/b", listOf(GitHubSourceTag.TRENDING, GitHubSourceTag.TRENDSHIFT), setOf("gh:1", "ts:1:1"), 0)
+        assertEquals("2 sources", two.shortSourceLabel())
+        assertEquals("Trending · Trendshift", two.fullSourceLabel())
+
+        val three = MergedRepoMeta(
+            "a/b",
+            listOf(GitHubSourceTag.TRENDING, GitHubSourceTag.TRENDSHIFT, GitHubSourceTag.NEW),
+            setOf("gh:1", "ts:1:1", "gh:2"),
+            0,
+        )
+        assertEquals("3 sources", three.shortSourceLabel())
+        assertEquals("Trending · Trendshift · New", three.fullSourceLabel())
+    }
+
+    @Test
+    fun realistic100RepoMergedFeed_classifiesEveryRepoAcrossGainTiers() {
+        // Load all 25 real Trendshift repos from the saved test fixture.
+        val html = javaClass.classLoader!!
+            .getResourceAsStream("trendshift-monthly-fragment.txt")!!
+            .bufferedReader()
+            .readText()
+        val tsFeed = app.karmugil.trending.data.TrendshiftFeedClient.parse(html, fetchedSec = now, hours = 24)
+        val refNow = 1_796_083_200L // ~2026-12-01 (matches the 2026-11 fixture dates)
+        val periodSec = 86_400L
+
+        // 40 Trending Search repos: 5 overlap with Trendshift, 35 established with real createdAt.
+        val trendingRepos = (0 until 40).map { i ->
+            if (i < 5) {
+                val ts = tsFeed.shown[i]
+                repo(id = "gh:tr:$i", title = ts.title, score = ts.score, t = refNow - 600L).copy(createdAt = ts.createdAt)
+            } else {
+                val ageDays = 30L + i * 25L
+                repo(id = "gh:tr:$i", title = "org/trending-$i", score = 5_000.0 + i * 1_200.0, t = refNow - 300L)
+                    .copy(createdAt = refNow - ageDays * 86_400L)
+            }
+        }
+        // 40 New Repos created within the last 24h (with real createdAt).
+        val newRepos = (0 until 40).map { i ->
+            repo(id = "gh:new:$i", title = "maker/fresh-$i", score = 25.0 + i * 15.0, t = refNow - 600L)
+                .copy(createdAt = refNow - (i + 1) * 1_800L)
+        }
+
+        val merged = mergeGitHubFeeds(
+            trending = feedOf(*trendingRepos.toTypedArray()),
+            trendshift = tsFeed,
+            newRepos = feedOf(*newRepos.toTypedArray()),
+            nowSec = refNow,
+            periodSec = periodSec,
+            limit = 120,
+        )!!
+
+        // 40 + 25 + 40 - 5 overlaps = 100 unique repos.
+        assertEquals(100, merged.feed.shown.size)
+        val counts = merged.feed.shown.groupingBy { s ->
+            resolveRepoGain(s, merged.metaById[s.id], refNow, periodSec).source
+        }.eachCount()
+
+        assertEquals(25, counts[RepoGainSource.REPORTED_PERIOD]) // all 25 Trendshift (including 5 merged with gh:*)
+        assertEquals(40, counts[RepoGainSource.CREATED_IN_PERIOD]) // all 40 New Repos
+        assertEquals(35, counts[RepoGainSource.AVERAGE_FROM_AGE]) // all 35 non-Trendshift Trending Search repos
+        assertEquals(null, counts[RepoGainSource.NONE]) // 0 missing once created_at is preserved!
+    }
 }

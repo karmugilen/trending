@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
+import app.karmugil.trending.logic.MergedRepoMeta
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.formatPointsLong
 import app.karmugil.trending.logic.interestKeywordFor
@@ -68,6 +69,7 @@ internal fun StorySheet(
     saved: Boolean,
     nowSec: Long,
     interests: List<String> = emptyList(),
+    repoMeta: MergedRepoMeta? = null,
     loadThreads: suspend (Story) -> List<Story>,
     onToggleSaved: () -> Unit,
     onDismiss: () -> Unit,
@@ -115,7 +117,12 @@ internal fun StorySheet(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val where = if (hn) story.domain.ifEmpty { "news.ycombinator.com" } else "github.com"
+                val where = if (hn) {
+                    story.domain.ifEmpty { "news.ycombinator.com" }
+                } else {
+                    val sources = repoMeta?.fullSourceLabel().orEmpty()
+                    if (sources.isNotEmpty()) "github.com · $sources" else "github.com"
+                }
                 Text(where, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (!hn && story.blurb.isNotEmpty()) {
                     Text(

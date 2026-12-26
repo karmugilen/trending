@@ -112,6 +112,8 @@ data class Story(
     val spark: List<Double> = emptyList(),
     val affectsStack: String = "",
     val crossSource: Boolean = false,
+    /** Verified creation timestamp (unix seconds), separate from `t` which may hold `pushed_at`. */
+    val createdAt: Long = 0L,
 ) {
     fun has(flag: Int): Boolean = flags and flag != 0
 }
