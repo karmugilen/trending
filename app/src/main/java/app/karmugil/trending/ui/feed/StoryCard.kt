@@ -19,6 +19,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -398,10 +399,27 @@ internal fun StoryCard(
         }
 
         val interactionSource = remember { MutableInteractionSource() }
+        val pressed by interactionSource.collectIsPressedAsState()
+        val pressScale = remember { Animatable(1f) }
+        LaunchedEffect(pressed, reduceMotion) {
+            if (reduceMotion) {
+                pressScale.snapTo(1f)
+                return@LaunchedEffect
+            }
+            pressScale.animateTo(
+                if (pressed) 0.98f else 1f,
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            )
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = offsetX.value },
+                .graphicsLayer {
+                    val s = pressScale.value
+                    scaleX = s
+                    scaleY = s
+                    translationX = offsetX.value
+                },
             shape = shape,
             color = when {
                 highlight -> colors.primaryContainer.copy(alpha = 0.42f)

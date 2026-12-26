@@ -1,17 +1,17 @@
 package app.karmugil.trending.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,13 +26,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -525,7 +525,8 @@ fun MoversChart(
 
 /**
  * Coloured dot-matrix Movers canvas (~150dp tall, full width).
- * Single short reveal on open (respecting [LocalReduceMotion]), batched via [DotLevels].
+ * Geometry is cached per (grid, size); reveal / selection morph / tip pulse
+ * read [Animatable] values only while drawing.
  */
 @Composable
 private fun MoversDotMatrixCanvas(
@@ -539,19 +540,34 @@ private fun MoversDotMatrixCanvas(
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = LocalReduceMotion.current
-    val reveal = remember { Animatable(if (reduceMotion) 1f else 0f) }
-    LaunchedEffect(reduceMotion) {
-        if (reduceMotion) {
-            reveal.snapTo(1f)
-        } else {
-            reveal.animateTo(1f, tween(durationMillis = 240))
-        }
-    }
+    val scrolling = LocalFeedScrolling.current
+    val overviewKey = "movers:" + series.joinToString(",") { it.id }
+    val reveal = rememberChartRevealProgress(
+        storyId = overviewKey,
+        reduceMotion = reduceMotion,
+        forceFinished = scrolling,
+        durationMs = 350,
+        staggerMs = 0,
+    )
+    val selectMorph = rememberChartMorphProgress(
+        key = selectedId,
+        reduceMotion = reduceMotion,
+        durationMs = 200,
+    )
+    val modeMorph = rememberChartMorphProgress(
+        key = deltaMode,
+        reduceMotion = reduceMotion,
+        durationMs = 200,
+    )
+    val tipPulse = rememberTipPulse(
+        active = !scrolling && !reduceMotion,
+        reduceMotion = reduceMotion,
+    )
 
-    val unlitBatch = remember { DotLevels(2) }
-    val fillBatch = remember { DotLevels(3) }
-    val dimBatches = remember { Array(5) { DotLevels(2) } }
-    val selBatch = remember { DotLevels(2) }
+    val unlitLevels = remember { DotLevels(2) }
+    val fillLevels = remember { DotLevels(3) }
+    val dimLevels = remember { Array(5) { DotLevels(2) } }
+    val selLevels = remember { DotLevels(2) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -573,16 +589,18 @@ private fun MoversDotMatrixCanvas(
             )
         }
         val selectedSeries = series.firstOrNull { it.id == selectedId } ?: series.first()
+        val colHeights = remember(grid) {
+            IntArray(grid.cols.coerceAtLeast(1)) { rows }
+        }
 
         val x0 = windowStart.toFloat()
         val x1 = windowEnd.toFloat().coerceAtLeast(x0 + 1f)
         val yMin = grid.yMin
         val ySpan = (grid.yMax - grid.yMin).finiteSpan()
 
-        Canvas(
+        Box(
             Modifier
-                .fillMaxWidth()
-                .height(150.dp)
+                .fillMaxSize()
                 .pointerInput(series, x0, x1, yMin, ySpan) {
                     detectTapGestures { offset ->
                         val padX = 4.dp.toPx()
@@ -607,120 +625,124 @@ private fun MoversDotMatrixCanvas(
                         }
                         best?.let(onSelect)
                     }
-                },
-        ) {
-            if (grid.isEmpty) return@Canvas
-            val padX = 4.dp.toPx()
-            val padY = 4.dp.toPx()
-            val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-            val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
-            val cellW = chartW / grid.cols
-            val cellH = chartH / grid.rows
-            val step = minOf(cellW, cellH)
-            val dotDiam = (step * 0.62f).coerceIn(1.8.dp.toPx(), 3.6.dp.toPx())
-            val maxRevealCol = ((grid.cols * reveal.value).toInt()).coerceIn(0, grid.cols)
-
-            unlitBatch.clear()
-            fillBatch.clear()
-            selBatch.clear()
-            for (i in 0 until 5) dimBatches[i].clear()
-
-            for (r in 0 until grid.rows) {
-                val cy = size.height - padY - (r + 0.5f) * cellH
-                for (c in 0 until grid.cols) {
-                    val cx = padX + (c + 0.5f) * cellW
-                    val idx = r * grid.cols + c
-                    val cIdx = grid.colorIndex[idx]
-                    if (cIdx < 0 || c >= maxRevealCol) {
-                        unlitBatch.add(0.15f, cx, cy)
-                        continue
-                    }
-                    val f = grid.flags[idx].toInt()
-                    val isSelected = (f and MoversDotFlags.SELECTED.toInt()) != 0
-                    val isFill = (f and MoversDotFlags.FILL.toInt()) != 0
-                    val isMeasured = (f and MoversDotFlags.MEASURED.toInt()) != 0
-
-                    when {
-                        isFill -> {
-                            val verticalFrac = (r + 1f) / grid.rows
-                            fillBatch.add(verticalFrac, cx, cy)
-                        }
-                        isSelected -> {
-                            selBatch.add(if (isMeasured) 1f else 0.35f, cx, cy)
-                        }
-                        else -> {
-                            val slot = cIdx.floorMod(5)
-                            dimBatches[slot].add(if (isMeasured) 0.9f else 0.25f, cx, cy)
-                        }
-                    }
                 }
-            }
+                .drawWithCache {
+                    if (grid.isEmpty) {
+                        return@drawWithCache onDrawBehind { }
+                    }
+                    val padX = 4.dp.toPx()
+                    val padY = 4.dp.toPx()
+                    val geo = buildMoversDotGeometry(
+                        colorIndex = grid.colorIndex,
+                        flags = grid.flags,
+                        endpoints = grid.endpoints,
+                        cols = grid.cols,
+                        rows = grid.rows,
+                        selectedId = selectedId,
+                        selectedColorIndex = selectedSeries.colorIndex,
+                        width = size.width,
+                        height = size.height,
+                        padX = padX,
+                        padY = padY,
+                    )
+                    val tipHalo = 2.4.dp.toPx()
+                    val tipCore = 1.9.dp.toPx()
+                    val selHalo = 3.2.dp.toPx()
+                    val selCore = 2.4.dp.toPx()
+                    val heights = if (colHeights.size == geo.cols) colHeights else IntArray(geo.cols) { rows }
+                    onDrawBehind {
+                        val progress = reveal.value
+                        val selectT = selectMorph.value.coerceIn(0f, 1f)
+                        val modeT = modeMorph.value.coerceIn(0f, 1f)
+                        val brightMul = 0.55f + 0.45f * selectT
+                        val heightMul = 0.82f + 0.18f * modeT
+                        // Rank stagger: lower colorIndex (hotter rank) leads the reveal slightly.
+                        val staggerLead = 0.08f
 
-            // 1) Very faint dot grid.
-            unlitBatch.flush(
-                this,
-                colors.onSurfaceVariant,
-                { if (isLight) 0.09f else 0.08f },
-                { dotDiam * 0.55f },
-            )
-            // 2) Soft dotted fill under selected curve.
-            val fillMul = if (selectedSeries.measured) 1f else 0.72f
-            fillBatch.flush(
-                this,
-                moverColor(selectedSeries.colorIndex, isLight),
-                { ((if (isLight) 0.14f else 0.12f) + 0.22f * it) * fillMul },
-                { dotDiam * (0.56f + 0.14f * it) },
-            )
-            // 3) Non-selected series curves: clearly visible in their own colours (measured brighter than estimated).
-            for (slot in 0 until 5) {
-                dimBatches[slot].flush(
-                    this,
-                    moverColor(slot, isLight),
-                    { if (it > 0.5f) 0.86f else 0.62f },
-                    { if (it > 0.5f) dotDiam * 0.86f else dotDiam * 0.76f },
-                )
-            }
-            // 4) Selected curve (brightest & boldest).
-            selBatch.flush(
-                this,
-                moverColor(selectedSeries.colorIndex, isLight),
-                { if (it > 0.5f) 1.0f else 0.82f },
-                { if (it > 0.5f) dotDiam * 1.05f else dotDiam * 0.94f },
-            )
-            // 5) Distinct endpoint dots for ALL plotted curves (nudged on overlap so 5 colours are always countable).
-            val nonSelEnds = grid.endpoints.filter { !it.selected && it.col < maxRevealCol }
-            for (ep in nonSelEnds) {
-                val cx = padX + (ep.col + 0.5f) * cellW
-                val cy = size.height - padY - (ep.row + 0.5f) * cellH
-                val c = moverColor(ep.colorIndex, isLight)
-                drawCircle(
-                    color = colors.surfaceContainerLow,
-                    radius = (dotDiam * 0.76f).coerceAtLeast(2.4.dp.toPx()),
-                    center = Offset(cx, cy),
-                )
-                drawCircle(
-                    color = c.copy(alpha = if (ep.measured) 0.96f else 0.82f),
-                    radius = (dotDiam * 0.58f).coerceAtLeast(1.9.dp.toPx()),
-                    center = Offset(cx, cy),
-                )
-            }
-            val selEnds = grid.endpoints.filter { it.selected && it.col < maxRevealCol }
-            for (ep in selEnds) {
-                val cx = padX + (ep.col + 0.5f) * cellW
-                val cy = size.height - padY - (ep.row + 0.5f) * cellH
-                val c = moverColor(ep.colorIndex, isLight)
-                drawCircle(
-                    color = colors.surfaceContainerLow,
-                    radius = (dotDiam * 0.98f).coerceAtLeast(3.2.dp.toPx()),
-                    center = Offset(cx, cy),
-                )
-                drawCircle(
-                    color = c,
-                    radius = (dotDiam * 0.74f).coerceAtLeast(2.4.dp.toPx()),
-                    center = Offset(cx, cy),
-                )
-            }
-        }
+                        flushRevealedBatch(
+                            levels = unlitLevels,
+                            batch = geo.unlit,
+                            progress = 1f,
+                            totalCols = geo.cols,
+                            colHeights = heights,
+                            color = colors.onSurfaceVariant,
+                            alpha = { if (isLight) 0.09f else 0.08f },
+                            width = { geo.dotDiam * 0.55f },
+                        )
+
+                        val fillMul = (if (selectedSeries.measured) 1f else 0.72f) * brightMul
+                        flushRevealedBatch(
+                            levels = fillLevels,
+                            batch = geo.fill,
+                            progress = progress,
+                            totalCols = geo.cols,
+                            colHeights = heights,
+                            color = moverColor(geo.fillColorIndex, isLight),
+                            alpha = { ((if (isLight) 0.14f else 0.12f) + 0.22f * it) * fillMul },
+                            width = { geo.dotDiam * (0.56f + 0.14f * it) * heightMul },
+                        )
+
+                        for (slot in 0 until 5) {
+                            if (geo.curves[slot].count == 0) continue
+                            val rankDelay = (slot * staggerLead).coerceAtMost(0.32f)
+                            val slotProgress = ((progress - rankDelay) / (1f - rankDelay).coerceAtLeast(0.01f))
+                                .coerceIn(0f, 1f)
+                            flushRevealedBatch(
+                                levels = dimLevels[slot],
+                                batch = geo.curves[slot],
+                                progress = slotProgress,
+                                totalCols = geo.cols,
+                                colHeights = heights,
+                                color = moverColor(geo.curveColorIndex[slot].takeIf { it >= 0 } ?: slot, isLight),
+                                alpha = { (if (it > 0.5f) 0.86f else 0.62f) * (0.7f + 0.3f * brightMul) },
+                                width = { (if (it > 0.5f) geo.dotDiam * 0.86f else geo.dotDiam * 0.76f) * heightMul },
+                            )
+                        }
+
+                        flushRevealedBatch(
+                            levels = selLevels,
+                            batch = geo.selectedCurve,
+                            progress = progress,
+                            totalCols = geo.cols,
+                            colHeights = heights,
+                            color = moverColor(geo.selectedColorIndex, isLight),
+                            alpha = { (if (it > 0.5f) 1.0f else 0.82f) * brightMul },
+                            width = { (if (it > 0.5f) geo.dotDiam * 1.05f else geo.dotDiam * 0.94f) * heightMul },
+                        )
+
+                        val pop = tipPopScale(progress)
+                        val pulse = tipPulseScale(tipPulse.value)
+                        for (ep in geo.endpoints) {
+                            if (columnRevealFrac(progress, ep.col, geo.cols) < 0.98f) continue
+                            val c = moverColor(ep.speedIndex, isLight)
+                            drawCircle(
+                                color = colors.surfaceContainerLow,
+                                radius = (geo.dotDiam * 0.76f).coerceAtLeast(tipHalo) * pop,
+                                center = ep.center,
+                            )
+                            drawCircle(
+                                color = c.copy(alpha = 0.90f),
+                                radius = (geo.dotDiam * 0.58f).coerceAtLeast(tipCore) * pop,
+                                center = ep.center,
+                            )
+                        }
+                        for (ep in geo.selectedEndpoints) {
+                            if (columnRevealFrac(progress, ep.col, geo.cols) < 0.98f) continue
+                            val c = moverColor(ep.speedIndex, isLight)
+                            drawCircle(
+                                color = colors.surfaceContainerLow,
+                                radius = (geo.dotDiam * 0.98f).coerceAtLeast(selHalo) * pop * pulse,
+                                center = ep.center,
+                            )
+                            drawCircle(
+                                color = c,
+                                radius = (geo.dotDiam * 0.74f).coerceAtLeast(selCore) * pop * pulse,
+                                center = ep.center,
+                            )
+                        }
+                    }
+                },
+        )
     }
 }
 

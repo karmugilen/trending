@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -543,45 +544,50 @@ private fun NarrowFeedLayout(
         if (!ui.loading) isPulling = false
     }
 
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        PullToRefreshBox(
-            isRefreshing = isPulling && ui.loading,
-            onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LazyColumn(
-                state = listState,
+    val feedScrolling by remember(listState) {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+    CompositionLocalProvider(LocalFeedScrolling provides feedScrolling) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            PullToRefreshBox(
+                isRefreshing = isPulling && ui.loading,
+                onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = bottomPadding + 88.dp),
             ) {
-                item(key = "top") {
-                    FeedTopBar(
-                        ui = ui,
-                        searching = header.searching,
-                        notifying = header.notifying,
-                        activeFilterCount = header.summary.activeFilterCount,
-                        showOverflow = header.showOverflow,
-                        showFilterButton = true,
-                        buzz = header.buzz,
-                        actions = header.actions,
-                        onSearch = header.onSearch,
-                        onCloseSearch = header.onCloseSearch,
-                        onOpenFilters = header.onOpenFilters,
-                    )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = bottomPadding + 88.dp),
+                ) {
+                    item(key = "top") {
+                        FeedTopBar(
+                            ui = ui,
+                            searching = header.searching,
+                            notifying = header.notifying,
+                            activeFilterCount = header.summary.activeFilterCount,
+                            showOverflow = header.showOverflow,
+                            showFilterButton = true,
+                            buzz = header.buzz,
+                            actions = header.actions,
+                            onSearch = header.onSearch,
+                            onCloseSearch = header.onCloseSearch,
+                            onOpenFilters = header.onOpenFilters,
+                        )
+                    }
+                    stickyHeader(key = "tabs") {
+                        FeedStickyTabs(
+                            ui = ui,
+                            feedVisibility = header.feedVisibility,
+                            summary = header.summary,
+                            loading = ui.loading && !isPulling,
+                            showSummaryPill = true,
+                            buzz = header.buzz,
+                            actions = header.actions,
+                            onOpenFilters = header.onOpenFilters,
+                        )
+                    }
+                    feedBodyItems(list, Modifier.padding(horizontal = 14.dp))
                 }
-                stickyHeader(key = "tabs") {
-                    FeedStickyTabs(
-                        ui = ui,
-                        feedVisibility = header.feedVisibility,
-                        summary = header.summary,
-                        loading = ui.loading && !isPulling,
-                        showSummaryPill = true,
-                        buzz = header.buzz,
-                        actions = header.actions,
-                        onOpenFilters = header.onOpenFilters,
-                    )
-                }
-                feedBodyItems(list, Modifier.padding(horizontal = 14.dp))
             }
         }
     }
@@ -651,19 +657,24 @@ private fun WideFeedLayout(
             }
         }
         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Column(Modifier.weight(1f)) {
-            DotLoadingLine(active = ui.loading && !isPulling)
-            PullToRefreshBox(
-                isRefreshing = isPulling && ui.loading,
-                onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                LazyColumn(
-                    state = listState,
+        val feedScrolling by remember(listState) {
+            derivedStateOf { listState.isScrollInProgress }
+        }
+        CompositionLocalProvider(LocalFeedScrolling provides feedScrolling) {
+            Column(Modifier.weight(1f)) {
+                DotLoadingLine(active = ui.loading && !isPulling)
+                PullToRefreshBox(
+                    isRefreshing = isPulling && ui.loading,
+                    onRefresh = { isPulling = true; header.buzz(); header.actions.onRefresh() },
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 88.dp),
                 ) {
-                    feedBodyItems(list, Modifier.padding(horizontal = 16.dp))
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 88.dp),
+                    ) {
+                        feedBodyItems(list, Modifier.padding(horizontal = 16.dp))
+                    }
                 }
             }
         }
@@ -871,6 +882,20 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                 contentType = { _, _ -> if (list.compactCards) "story_compact" else "story_full" },
             ) { index, story ->
                 val meta = ui.ghRepoMeta[story.id]
+                val reduceMotion = LocalReduceMotion.current
+                val cardPad = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp)
+                val cardMod = if (reduceMotion) {
+                    cardPad
+                } else {
+                    cardPad.animateItem(
+                        fadeInSpec = tween(220),
+                        fadeOutSpec = tween(160),
+                        placementSpec = spring(
+                            stiffness = Spring.StiffnessMediumLow,
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                        ),
+                    )
+                }
                 StoryCard(
                     story = story,
                     index = index,
@@ -890,14 +915,7 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                     onToggleSaved = { list.onToggleSaved(story) },
                     onSwipeSaved = { list.onSwipeSaved(story) },
                     onToggleRead = { list.onToggleRead(story) },
-                    modifier = pad.padding(bottom = if (list.compactCards) 6.dp else 8.dp).animateItem(
-                        fadeInSpec = tween(220),
-                        fadeOutSpec = tween(160),
-                        placementSpec = spring(
-                            stiffness = Spring.StiffnessMediumLow,
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                        ),
-                    ),
+                    modifier = cardMod,
                 )
             }
             if (feed.matching > feed.shown.size) {

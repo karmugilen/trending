@@ -3,10 +3,12 @@ package app.karmugil.trending.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -19,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -165,6 +168,7 @@ internal fun StoryGrowthSpark(
     if (style == ChartStyle.DOTS) {
         DetailedDotMatrixChart(
             series = series,
+            storyId = story.id,
             unit = unit,
             startLabel = startLabel,
             midLabel = midLabel,
@@ -207,7 +211,7 @@ internal fun NoHistoryDotPlaceholder(
     val colors = MaterialTheme.colorScheme
     val isLight = colors.background.luminance() > 0.5f
     val unlitColor = colors.onSurfaceVariant
-    val unlitBatch = remember { DotLevels(2) }
+    val levels = remember { DotLevels(2) }
     val alphaMul = if (read) 0.65f else 1f
 
     Row(
@@ -225,31 +229,40 @@ internal fun NoHistoryDotPlaceholder(
         ) {
             val pitchDp = 4.6f
             val cols = (maxWidth.value / pitchDp).toInt().coerceIn(18, 78)
-            Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
-                val padX = 1.dp.toPx()
-                val padY = 1.dp.toPx()
-                val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-                val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
-                val cellW = chartW / cols
-                val cellH = chartH / rows
-                val step = minOf(cellW, cellH)
-                val dotDiam = (step * 0.62f).coerceIn(1.6.dp.toPx(), 3.6.dp.toPx())
-
-                unlitBatch.clear()
-                for (c in 0 until cols) {
-                    val cx = padX + (c + 0.5f) * cellW
-                    for (r in 0 until rows) {
-                        val cy = size.height - padY - (r + 0.5f) * cellH
-                        unlitBatch.add(if (r == 0) 0.6f else 0.2f, cx, cy)
-                    }
-                }
-                unlitBatch.flush(
-                    this,
-                    unlitColor,
-                    { ((if (isLight) 0.10f else 0.09f) + if (it > 0.4f) 0.09f else 0f) * alphaMul },
-                    { dotDiam * 0.68f },
-                )
-            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val padX = 1.dp.toPx()
+                        val padY = 1.dp.toPx()
+                        val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
+                        val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
+                        val cellW = chartW / cols
+                        val cellH = chartH / rows
+                        val step = minOf(cellW, cellH)
+                        val dotDiam = (step * 0.62f).coerceIn(1.6.dp.toPx(), 3.6.dp.toPx())
+                        val batch = CachedDotBatch(cols * rows)
+                        for (c in 0 until cols) {
+                            val cx = padX + (c + 0.5f) * cellW
+                            for (r in 0 until rows) {
+                                val cy = size.height - padY - (r + 0.5f) * cellH
+                                batch.add(if (r == 0) 0.6f else 0.2f, cx, cy, c, r)
+                            }
+                        }
+                        onDrawBehind {
+                            levels.clear()
+                            for (i in 0 until batch.count) {
+                                levels.add(batch.brights[i], batch.xs[i], batch.ys[i])
+                            }
+                            levels.flush(
+                                this,
+                                unlitColor,
+                                { ((if (isLight) 0.10f else 0.09f) + if (it > 0.4f) 0.09f else 0f) * alphaMul },
+                                { dotDiam * 0.68f },
+                            )
+                        }
+                    },
+            )
         }
         Text(
             text = "no history yet",
@@ -262,12 +275,13 @@ internal fun NoHistoryDotPlaceholder(
 
 /**
  * Full-width detailed coloured dot-matrix chart.
- * Precomputes all columns in [remember] and draws in batched [DotLevels] calls
- * with zero per-dot allocations during draw.
+ * Builds lit-dot geometry once per (series, width, theme) via [drawWithCache];
+ * reveal / tip-pop read [Animatable] values only in the draw phase.
  */
 @Composable
 internal fun DetailedDotMatrixChart(
     series: GrowthSeries,
+    storyId: String,
     unit: String,
     startLabel: String,
     midLabel: String,
@@ -283,11 +297,23 @@ internal fun DetailedDotMatrixChart(
     val colors = MaterialTheme.colorScheme
     val isLight = colors.background.luminance() > 0.5f
     val ramp = remember(isLight) { speedRampColors(isLight) }
-    // Fixed cool-to-warm hue chosen by relative gain — independent of wallpaper palettes.
     val estColor = ramp[estimateHue.index]
     val readMul = if (read) 0.60f else 1f
     val mutedColor = colors.onSurfaceVariant
     val unlitColor = colors.onSurfaceVariant
+    val reduceMotion = LocalReduceMotion.current
+    val scrolling = LocalFeedScrolling.current
+    val reveal = rememberChartRevealProgress(
+        storyId = storyId,
+        reduceMotion = reduceMotion,
+        forceFinished = scrolling,
+        durationMs = 350,
+    )
+    val morph = rememberChartMorphProgress(
+        key = Triple(series.delta, heightScale, series.measured),
+        reduceMotion = reduceMotion,
+        durationMs = 200,
+    )
 
     val deltaText = remember(series.delta, series.cumulative.lastOrNull()) {
         val d = series.delta
@@ -304,9 +330,9 @@ internal fun DetailedDotMatrixChart(
         }
     }
 
-    val unlitBatch = remember { DotLevels(2) }
-    val speedBatches = remember { Array(4) { DotLevels(4) } }
-    val mutedBatch = remember { DotLevels(4) }
+    val unlitLevels = remember { DotLevels(2) }
+    val speedLevels = remember { Array(4) { DotLevels(4) } }
+    val mutedLevels = remember { DotLevels(4) }
 
     Column(
         modifier = modifier.semantics { contentDescription = a11yDescription },
@@ -338,107 +364,93 @@ internal fun DetailedDotMatrixChart(
                     )
                 }
 
-                Canvas(Modifier.fillMaxWidth().fillMaxHeight()) {
-                    if (grid.isEmpty) return@Canvas
-                    val cCount = grid.size
-                    val padX = 1.dp.toPx()
-                    val padY = 1.dp.toPx()
-                    val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
-                    val chartH = (size.height - padY * 2f).coerceAtLeast(1f)
-                    val cellW = chartW / cCount
-                    val cellH = chartH / rows
-                    val step = minOf(cellW, cellH)
-                    val dotDiam = (step * 0.62f).coerceIn(1.6.dp.toPx(), 3.6.dp.toPx())
-
-                    // 1) Very faint unlit background dot matrix.
-                    unlitBatch.clear()
-                    for (c in 0 until cCount) {
-                        val lit = grid.heights[c]
-                        val cx = padX + (c + 0.5f) * cellW
-                        for (r in lit until rows) {
-                            val cy = size.height - padY - (r + 0.5f) * cellH
-                            unlitBatch.add(0.2f, cx, cy)
-                        }
-                    }
-                    unlitBatch.flush(this, unlitColor, { (if (isLight) 0.11f else 0.10f) * readMul }, { dotDiam * 0.68f })
-
-                    var tipCenter: Offset? = null
-                    var tipSpeed = SpeedLevel.SLOW.index
-
-                    if (!grid.measured) {
-                        // 2a) Estimated series: one fixed cool-to-warm hue, softer than measured but clearly coloured.
-                        mutedBatch.clear()
-                        for (c in 0 until cCount) {
-                            val lit = grid.heights[c]
-                            if (lit <= 0) continue
-                            val cx = padX + (c + 0.5f) * cellW
-                            val isLast = c == cCount - 1
-                            for (r in 0 until lit) {
-                                val cy = size.height - padY - (r + 0.5f) * cellH
-                                if (isLast && r == lit - 1) {
-                                    tipCenter = Offset(cx, cy)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            if (grid.isEmpty) {
+                                return@drawWithCache onDrawBehind { }
+                            }
+                            val padX = 1.dp.toPx()
+                            val padY = 1.dp.toPx()
+                            val geo = buildStoryDotGeometry(
+                                heights = grid.heights,
+                                speedLevels = grid.speedLevels,
+                                measured = grid.measured,
+                                peakSpeed = grid.peakSpeed.index,
+                                rows = rows,
+                                width = size.width,
+                                height = size.height,
+                                padX = padX,
+                                padY = padY,
+                            )
+                            val tipMin = 1.9.dp.toPx()
+                            val tipMinMeasured = 2.2.dp.toPx()
+                            onDrawBehind {
+                                val progress = reveal.value
+                                val morphT = morph.value.coerceIn(0f, 1f)
+                                val heightMul = 0.82f + 0.18f * morphT
+                                // Unlit background always full (cheap; already cached).
+                                flushRevealedBatch(
+                                    levels = unlitLevels,
+                                    batch = geo.unlit,
+                                    progress = 1f,
+                                    totalCols = geo.cols,
+                                    colHeights = geo.heights,
+                                    color = unlitColor,
+                                    alpha = { (if (isLight) 0.11f else 0.10f) * readMul },
+                                    width = { geo.dotDiam * 0.68f },
+                                )
+                                if (!geo.measured) {
+                                    flushRevealedBatch(
+                                        levels = mutedLevels,
+                                        batch = geo.muted,
+                                        progress = progress,
+                                        totalCols = geo.cols,
+                                        colHeights = geo.heights,
+                                        color = estColor,
+                                        alpha = { ((if (isLight) 0.38f else 0.36f) + 0.36f * it) * readMul * (0.75f + 0.25f * morphT) },
+                                        width = { geo.dotDiam * (0.76f + 0.18f * it) * heightMul },
+                                    )
                                 } else {
-                                    val bright = 0.25f + 0.60f * (r + 1f) / rows
-                                    mutedBatch.add(bright, cx, cy)
+                                    for (s in 0 until 4) {
+                                        flushRevealedBatch(
+                                            levels = speedLevels[s],
+                                            batch = geo.speed[s],
+                                            progress = progress,
+                                            totalCols = geo.cols,
+                                            colHeights = geo.heights,
+                                            color = ramp[s],
+                                            alpha = { (0.42f + 0.56f * it) * readMul * (0.75f + 0.25f * morphT) },
+                                            width = { geo.dotDiam * (0.78f + 0.22f * it) * heightMul },
+                                        )
+                                    }
+                                }
+                                val tip = geo.tip
+                                if (tip != null && columnRevealFrac(progress, tip.col, geo.cols) >= 0.98f) {
+                                    val pop = tipPopScale(progress)
+                                    val tipColor = if (geo.measured) {
+                                        ramp[tip.speedIndex].copy(alpha = readMul)
+                                    } else {
+                                        estColor.copy(alpha = 0.84f * readMul)
+                                    }
+                                    val baseR = if (geo.measured) {
+                                        (geo.dotDiam * 0.78f).coerceAtLeast(tipMinMeasured)
+                                    } else {
+                                        (geo.dotDiam * 0.70f).coerceAtLeast(tipMin)
+                                    }
+                                    drawCircle(
+                                        color = tipColor,
+                                        radius = baseR * pop,
+                                        center = tip.center,
+                                    )
                                 }
                             }
-                        }
-                        mutedBatch.flush(
-                            this,
-                            estColor,
-                            { ((if (isLight) 0.38f else 0.36f) + 0.36f * it) * readMul },
-                            { dotDiam * (0.76f + 0.18f * it) },
-                        )
-                        val tip = tipCenter
-                        if (tip != null) {
-                            drawCircle(
-                                color = estColor.copy(alpha = 0.84f * readMul),
-                                radius = (dotDiam * 0.70f).coerceAtLeast(1.9.dp.toPx()),
-                                center = tip,
-                            )
-                        }
-                    } else {
-                        // 2b) Measured series: batched fixed cool-to-warm speed colours.
-                        for (s in 0 until 4) speedBatches[s].clear()
-                        for (c in 0 until cCount) {
-                            val lit = grid.heights[c]
-                            if (lit <= 0) continue
-                            val spd = grid.speedLevels[c].coerceIn(0, 3)
-                            val cx = padX + (c + 0.5f) * cellW
-                            val isLast = c == cCount - 1
-                            for (r in 0 until lit) {
-                                val cy = size.height - padY - (r + 0.5f) * cellH
-                                if (isLast && r == lit - 1) {
-                                    tipCenter = Offset(cx, cy)
-                                    tipSpeed = spd
-                                } else {
-                                    val bright = 0.35f + 0.65f * (r + 1f) / rows
-                                    speedBatches[spd].add(bright, cx, cy)
-                                }
-                            }
-                        }
-                        for (s in 0 until 4) {
-                            speedBatches[s].flush(
-                                this,
-                                ramp[s],
-                                { (0.42f + 0.56f * it) * readMul },
-                                { dotDiam * (0.78f + 0.22f * it) },
-                            )
-                        }
-                        val tip = tipCenter
-                        if (tip != null) {
-                            drawCircle(
-                                color = ramp[tipSpeed].copy(alpha = readMul),
-                                radius = (dotDiam * 0.78f).coerceAtLeast(2.2.dp.toPx()),
-                                center = tip,
-                            )
-                        }
-                    }
-                }
+                        },
+                )
             }
 
-            // Right-end gain label, coloured by peak speed (measured) or fixed hue + "est." (estimated).
-            val labelColumns = remember(series, rows, heightScale) {
+            val peakForLabel = remember(series, rows, heightScale) {
                 buildDotChartColumns(
                     cumulative = series.cumulative,
                     rates = series.rates,
@@ -447,10 +459,10 @@ internal fun DetailedDotMatrixChart(
                     rows = rows,
                     measured = series.measured,
                     heightScale = heightScale,
-                )
+                ).peakSpeed.index
             }
             val labelColor = if (series.measured) {
-                ramp[labelColumns.peakSpeed.index].copy(alpha = readMul)
+                ramp[peakForLabel].copy(alpha = readMul)
             } else {
                 estColor.copy(alpha = 0.90f * readMul)
             }
@@ -522,6 +534,7 @@ internal fun GrowthSparkChart(
     if (style == ChartStyle.DOTS) {
         DetailedDotMatrixChart(
             series = series,
+            storyId = "spark:${unit}:${series.delta}:${series.cumulative.size}",
             unit = unit,
             startLabel = startLabel,
             midLabel = midLabel,
