@@ -58,6 +58,8 @@ data class MoverSeries(
      * stretches between recorded snapshots, false for interpolated stretches.
      */
     val segmentMeasured: List<Boolean> = emptyList(),
+    /** Non-null ONLY for partial-snapshot gains (e.g. "6h" -> "+760 in 6h"). */
+    val gainSpanLabel: String? = null,
 )
 
 /** Chart payload: up to [MoversOverTimeChart.series] series plus shared window. */
@@ -161,16 +163,9 @@ fun moversAxisSpec(
 
 /**
  * Primary overview builder: takes the EXACT first [plotLimit] stories from the
- * already-ordered visible list [stories] (same IDs, same order, numbered #1-#5).
- *
- * - On HN: each curve starts at `(post time, 1)`, visits all recorded snapshots,
- *   and ends at `(now, current score)`. Nothing is drawn before post time.
- *   Stories older than the window start at `windowStart` with an interpolated value.
- *   Rows are marked estimated (`measured = false`) only when zero snapshots exist
- *   between post time and now; interpolated segments are flagged in [MoverSeries.segmentMeasured].
- * - On GitHub: uses best data first (snapshots -> reported period gain ->
- *   created-in-period total -> creation-date average). A repo with no known gain
- *   still gets its row with `hasGain = false` and its star total.
+ * already-ordered visible list [stories] (same IDs, same order, numbered #1-#5),
+ * delegating every gain & curve to the shared [computePeriodGain] function so
+ * cards and overview rows ALWAYS match for the same item and period.
  */
 fun buildTopOverview(
     stories: List<Story>,
@@ -193,241 +188,38 @@ fun buildTopOverview(
     val out = ArrayList<MoverSeries>(top.size)
     top.forEachIndexed { idx, story ->
         val github = feedId.isGithub || isGithubStory(story)
-        val built = if (github) {
-            buildGithubOverviewSeries(
-                story = story,
-                repoMeta = repoMetaById[story.id],
-                samples = samplesById[story.id],
-                windowStart = start,
-                windowEnd = end,
-                nowSec = nowSec,
-                windowSec = windowSec,
-                deltaMode = deltaMode,
-                rank = idx + 1,
-                colorIndex = idx,
-            )
-        } else {
-            buildHnOverviewSeries(
-                story = story,
-                samples = samplesById[story.id],
-                windowStart = start,
-                windowEnd = end,
-                nowSec = nowSec,
-                deltaMode = deltaMode,
-                rank = idx + 1,
-                colorIndex = idx,
-            )
-        }
-        out.add(built)
-    }
-    return MoversOverTimeChart(out, start, end, deltaMode, mode)
-}
-
-private data class Anchor(val t: Long, val score: Double, val snapshot: Boolean)
-
-private fun buildHnOverviewSeries(
-    story: Story,
-    samples: List<TimedScore>?,
-    windowStart: Long,
-    windowEnd: Long,
-    nowSec: Long,
-    deltaMode: Boolean,
-    rank: Int,
-    colorIndex: Int,
-): MoverSeries {
-    val currentScore = story.score.let { if (it.isFinite() && it >= 0.0) it else 0.0 }
-    val endScore = currentScore.coerceAtLeast(1.0)
-    val postT = story.t
-
-    // Collect finite recorded snapshots strictly between post time and now.
-    val lowerBound = if (postT > 0L) postT else Long.MIN_VALUE
-    val snapshots = samples
-        .orEmpty()
-        .asSequence()
-        .filter { it.score.isFinite() && it.score >= 0.0 && it.t > lowerBound && it.t < nowSec }
-        .sortedBy { it.t }
-        .fold(mutableListOf<TimedScore>()) { acc, sample ->
-            if (acc.isNotEmpty() && acc.last().t == sample.t) {
-                acc[acc.lastIndex] = sample
-            } else {
-                acc.add(sample)
-            }
-            acc
-        }
-    val hasRealSnapshots = snapshots.isNotEmpty()
-
-    // Assemble full timeline from (post time, 1) -> snapshots -> (now, score).
-    val full = ArrayList<Anchor>(snapshots.size + 2)
-    if (postT in 1L until nowSec) {
-        full.add(Anchor(postT, 1.0, snapshot = false))
-    } else if (postT <= 0L) {
-        full.add(Anchor(windowStart, 1.0, snapshot = false))
-    }
-    for (s in snapshots) {
-        full.add(Anchor(s.t, s.score, snapshot = true))
-    }
-    if (full.isEmpty()) {
-        // Post time is >= nowSec (just posted): show a minimal segment right at now.
-        val t0 = (nowSec - 60L).coerceAtLeast(windowStart)
-        full.add(Anchor(t0, 1.0, snapshot = false))
-    }
-    if (full.last().t < nowSec) {
-        full.add(Anchor(nowSec, endScore, snapshot = hasRealSnapshots))
-    } else {
-        full[full.lastIndex] = Anchor(nowSec, endScore, snapshot = hasRealSnapshots)
-    }
-
-    // Clamp to [windowStart, windowEnd] without drawing anything before post time.
-    val visible = ArrayList<Anchor>(full.size)
-    if (full.first().t < windowStart) {
-        val lastBefore = full.lastOrNull { it.t <= windowStart } ?: full.first()
-        val firstAfter = full.firstOrNull { it.t > windowStart } ?: full.last()
-        val interpScore = if (firstAfter.t > lastBefore.t) {
-            val frac = ((windowStart - lastBefore.t).toDouble() / (firstAfter.t - lastBefore.t).toDouble()).coerceIn(0.0, 1.0)
-            lastBefore.score + (firstAfter.score - lastBefore.score) * frac
-        } else {
-            firstAfter.score
-        }
-        visible.add(Anchor(windowStart, interpScore, snapshot = lastBefore.snapshot && firstAfter.snapshot))
-        for (a in full) {
-            if (a.t > windowStart) visible.add(a)
-        }
-    } else {
-        visible.addAll(full)
-    }
-
-    if (visible.size == 1) {
-        val a = visible[0]
-        visible.add(0, Anchor((a.t - 60L).coerceAtLeast(windowStart), a.score, snapshot = false))
-    }
-
-    val absolute = visible.map { TimedScore(it.t.coerceIn(windowStart, windowEnd), it.score) }
-    val segMeasured = List(visible.size - 1) { i ->
-        visible[i].snapshot && visible[i + 1].snapshot
-    }
-    val firstScore = absolute.first().score
-    val delta = (absolute.last().score - firstScore).coerceAtLeast(0.0)
-    val points = if (deltaMode) {
-        absolute.map { TimedScore(it.t, it.score - firstScore) }
-    } else {
-        absolute
-    }
-
-    return MoverSeries(
-        id = story.id,
-        title = story.title,
-        url = story.url,
-        speed = storySpeed(story),
-        colorIndex = colorIndex,
-        points = points,
-        measured = hasRealSnapshots,
-        delta = delta,
-        rank = rank,
-        currentScore = currentScore,
-        hasGain = true,
-        isGithub = false,
-        segmentMeasured = segMeasured,
-    )
-}
-
-private fun buildGithubOverviewSeries(
-    story: Story,
-    repoMeta: MergedRepoMeta?,
-    samples: List<TimedScore>?,
-    windowStart: Long,
-    windowEnd: Long,
-    nowSec: Long,
-    windowSec: Long,
-    deltaMode: Boolean,
-    rank: Int,
-    colorIndex: Int,
-): MoverSeries {
-    val currentStars = story.score.let { if (it.isFinite() && it >= 0.0) it else 0.0 }
-
-    // 1) Timed snapshots inside window (measured).
-    val fromTimed = samples
-        .orEmpty()
-        .asSequence()
-        .filter { it.t in windowStart..windowEnd && it.score.isFinite() && it.score >= 0.0 }
-        .sortedBy { it.t }
-        .toList()
-    if (fromTimed.size >= 2) {
-        val delta = fromTimed.last().score - fromTimed.first().score
-        if (delta.isFinite() && delta >= 1.0) {
-            val firstScore = fromTimed.first().score
-            val pts = if (deltaMode) fromTimed.map { TimedScore(it.t, it.score - firstScore) } else fromTimed
-            return MoverSeries(
+        val meta = repoMetaById[story.id]
+        val mergedSamples = mergeSamplesForStory(story.id, meta?.aliasIds.orEmpty(), samplesById)
+        val result = computePeriodGain(
+            story = story,
+            periodSec = windowSec,
+            nowSec = nowSec,
+            samples = mergedSamples,
+            repoMeta = meta,
+        )
+        val pts = if (deltaMode) result.deltaPoints else result.absolutePoints
+        val hasGain = result.gain != null && result.gain.isFinite() &&
+            (if (github) result.kind != PeriodGainKind.NONE && result.gain >= 1.0 else true)
+        out.add(
+            MoverSeries(
                 id = story.id,
                 title = story.title,
                 url = story.url,
                 speed = storySpeed(story),
-                colorIndex = colorIndex,
+                colorIndex = idx,
                 points = pts,
-                measured = true,
-                delta = delta,
-                rank = rank,
-                currentScore = currentStars,
-                hasGain = true,
-                isGithub = true,
-            )
-        }
-    }
-
-    // 2) Best available gain tier (snapshots spark -> reported period -> created-in-period -> age average).
-    val resolved = resolveRepoGain(story, repoMeta, nowSec, windowSec)
-    if (resolved.hasChart) {
-        val gain = resolved.gain!!
-        val shaped = growthSeries(story, nowSec, allowEstimate = true, knownGain = gain)
-        val baseScore = (currentStars - gain).coerceAtLeast(0.0)
-        val cumulative = if (shaped.cumulative.size >= 2) {
-            shaped.cumulative.map { (baseScore + it.toDouble()).toFloat() }
-        } else {
-            listOf(baseScore.toFloat(), (baseScore + gain).toFloat())
-        }
-        val createdAt = repoDisplayCreatedAt(story, repoMeta)
-        val curveStart = if (createdAt != null && createdAt in (windowStart + 1)..(windowEnd - 60L)) {
-            createdAt
-        } else {
-            windowStart
-        }
-        val absolute = spaceAcrossWindow(cumulative, curveStart, windowEnd)
-        val firstScore = absolute.first().score
-        val pts = if (deltaMode) absolute.map { TimedScore(it.t, it.score - firstScore) } else absolute
-        return MoverSeries(
-            id = story.id,
-            title = story.title,
-            url = story.url,
-            speed = storySpeed(story),
-            colorIndex = colorIndex,
-            points = pts,
-            measured = resolved.measured,
-            delta = gain,
-            rates = shaped.rates,
-            spikeMask = shaped.spikeMask,
-            rank = rank,
-            currentScore = currentStars,
-            hasGain = true,
-            isGithub = true,
+                measured = result.measured,
+                delta = result.gain ?: 0.0,
+                rank = idx + 1,
+                currentScore = result.currentScore,
+                hasGain = hasGain,
+                isGithub = github,
+                segmentMeasured = result.segmentMeasured,
+                gainSpanLabel = result.spanLabel,
+            ),
         )
     }
-
-    // 3) No known gain: still keeps its #rank row with star total and NO "+N".
-    val flatScore = if (deltaMode) 0.0 else currentStars
-    val flat = listOf(TimedScore(windowStart, flatScore), TimedScore(windowEnd, flatScore))
-    return MoverSeries(
-        id = story.id,
-        title = story.title,
-        url = story.url,
-        speed = storySpeed(story),
-        colorIndex = colorIndex,
-        points = flat,
-        measured = false,
-        delta = 0.0,
-        rank = rank,
-        currentScore = currentStars,
-        hasGain = false,
-        isGithub = true,
-    )
+    return MoversOverTimeChart(out, start, end, deltaMode, mode)
 }
 
 /**
