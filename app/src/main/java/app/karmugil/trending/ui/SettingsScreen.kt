@@ -14,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +38,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -53,7 +51,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,7 +79,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -107,13 +103,13 @@ import app.karmugil.trending.logic.MAX_MUTED
 import app.karmugil.trending.logic.addMute
 import app.karmugil.trending.logic.normalizeMute
 import app.karmugil.trending.logic.removeMute
+import app.karmugil.trending.ui.motion.AnimatedFilterChip
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.MotionSpecs
+import app.karmugil.trending.ui.motion.pressScale
+import androidx.compose.material3.ripple
 
-// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
-private val SectionCardShape = RoundedCornerShape(16.dp)
-private val PageRowCorner = RoundedCornerShape(12.dp)
-private val ChartAccentTeal = Color(0xFF00897B)
-private val ChartAccentBlue = Color(0xFF1E88E5)
-private const val PageAnimMs = 220
+private const val PageAnimMs = MotionDuration.ThemeSwap
 
 @Composable
 private fun pageEnter() = if (LocalReduceMotion.current) {
@@ -128,41 +124,6 @@ private fun pageExit() = if (LocalReduceMotion.current) {
     fadeOut(tween(0))
 } else {
     fadeOut(tween(160)) + shrinkVertically(tween(160))
-}
-
-/** Press scale read in graphicsLayer so the row content is not recomposed per frame. */
-@Composable
-private fun Modifier.pagePressGlow(pressed: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && pressed) 0.985f else 1f,
-        animationSpec = tween(if (reduce) 0 else 120),
-        label = "settingsPress",
-    )
-    val lift by animateFloatAsState(
-        targetValue = if (!reduce && pressed) 0.92f else 1f,
-        animationSpec = tween(if (reduce) 0 else 120),
-        label = "settingsLift",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-        alpha = lift
-    }
-}
-
-@Composable
-private fun Modifier.chipSelectScale(selected: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && selected) 1.04f else 1f,
-        animationSpec = tween(if (reduce) 0 else PageAnimMs),
-        label = "chipSelect",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
 }
 
 @Composable
@@ -455,7 +416,7 @@ fun SettingsScreen(
                             text = "Tabs",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = ChartAccentTeal,
+                            color = LocalTrendingAccents.current.active,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
                         )
                         Text(
@@ -588,7 +549,7 @@ fun SettingsScreen(
                             exit = pageExit(),
                         ) {
                             Surface(
-                                shape = PageRowCorner,
+                                shape = TrendingCorners.banner,
                                 color = colors.errorContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -675,23 +636,23 @@ fun SettingsScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                FilterChip(
+                                                AnimatedFilterChip(
                                                     selected = settings.notifyHn,
                                                     onClick = { onChange { it.copy(notifyHn = !it.notifyHn) } },
-                                                    modifier = Modifier.chipSelectScale(settings.notifyHn),
                                                     label = { Text("Hacker News") },
-                                                    leadingIcon = if (settings.notifyHn) {
-                                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                                    } else null,
+                                                    showCheckWhenSelected = true,
+                                                    selectedContainerColor = LocalTrendingAccents.current.hnContainer,
+                                                    selectedLabelColor = LocalTrendingAccents.current.onHnContainer,
+                                                    selectedBorderColor = LocalTrendingAccents.current.hn.copy(alpha = 0.55f),
                                                 )
-                                                FilterChip(
+                                                AnimatedFilterChip(
                                                     selected = settings.notifyGh,
                                                     onClick = { onChange { it.copy(notifyGh = !it.notifyGh) } },
-                                                    modifier = Modifier.chipSelectScale(settings.notifyGh),
                                                     label = { Text("GitHub") },
-                                                    leadingIcon = if (settings.notifyGh) {
-                                                        { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                                    } else null,
+                                                    showCheckWhenSelected = true,
+                                                    selectedContainerColor = LocalTrendingAccents.current.githubContainer,
+                                                    selectedLabelColor = LocalTrendingAccents.current.onGithubContainer,
+                                                    selectedBorderColor = LocalTrendingAccents.current.github.copy(alpha = 0.55f),
                                                 )
                                             }
                                         }
@@ -726,14 +687,11 @@ fun SettingsScreen(
                                             ) {
                                                 for ((mins, label) in intervals) {
                                                     val selected = settings.intervalMin == mins
-                                                    FilterChip(
+                                                    AnimatedFilterChip(
                                                         selected = selected,
                                                         onClick = { onChange { it.copy(intervalMin = mins) } },
-                                                        modifier = Modifier.chipSelectScale(selected),
                                                         label = { Text(label) },
-                                                        leadingIcon = if (selected) {
-                                                            { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(16.dp)) }
-                                                        } else null,
+                                                        showCheckWhenSelected = true,
                                                     )
                                                 }
                                             }
@@ -808,7 +766,7 @@ fun SettingsScreen(
                             }
                             if (backupMessage != null) {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = TrendingCorners.banner,
                                     color = if (backupIsError) colors.errorContainer else colors.secondaryContainer,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
@@ -837,7 +795,7 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(TrendingCorners.banner)
                                     .background(colors.primaryContainer),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -928,7 +886,7 @@ private fun MutesEditor(
             placeholder = { Text("Word, phrase, or site (e.g. example.com)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = TrendingCorners.banner,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
             trailingIcon = {
@@ -1023,7 +981,7 @@ private fun InterestsEditor(
             placeholder = { Text("Add keyword (e.g. rust, zig)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = TrendingCorners.banner,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { addInterest() }),
             trailingIcon = {
@@ -1128,7 +1086,7 @@ private fun StackDependenciesEditor(
                 onValueChange = { inputText = it },
                 placeholder = { Text("Package name or lockfile") },
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
+                shape = TrendingCorners.banner,
                 singleLine = false,
                 maxLines = 3,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -1138,7 +1096,7 @@ private fun StackDependenciesEditor(
                 onClick = { addFromInput() },
                 enabled = inputText.isNotBlank(),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = TrendingCorners.banner,
             ) {
                 Text("Add")
             }
@@ -1223,15 +1181,15 @@ private fun SettingsFoldHeader(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
+    val accents = LocalTrendingAccents.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pagePressGlow(pressed)
+            .pressScale(interaction, pressedScale = 0.985f, pressedAlpha = 0.92f)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(color = accents.active),
                 onClick = onToggle,
             )
             .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -1257,7 +1215,7 @@ private fun SettingsFoldHeader(
         Icon(
             imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
             contentDescription = null,
-            tint = ChartAccentBlue,
+            tint = accents.hn,
             modifier = Modifier.size(22.dp),
         )
     }
@@ -1268,17 +1226,18 @@ private fun SettingsCategoryCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
+    val accents = LocalTrendingAccents.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            color = ChartAccentTeal,
+            color = accents.active,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 6.dp),
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = SectionCardShape,
+            shape = TrendingCorners.section,
             color = MaterialTheme.colorScheme.surfaceContainer,
             tonalElevation = 1.dp,
         ) {
@@ -1363,23 +1322,23 @@ private fun SettingSwitchItem(
     subtitle: String? = null,
     enabled: Boolean = true,
 ) {
+    val accents = LocalTrendingAccents.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val reduce = LocalReduceMotion.current
     val iconGlow by animateFloatAsState(
         targetValue = if (checked) 1f else 0.55f,
-        animationSpec = tween(if (reduce) 0 else PageAnimMs),
+        animationSpec = MotionSpecs.tweenOrSnap(PageAnimMs, reduce),
         label = "switchIconGlow",
     )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .pagePressGlow(pressed)
+            .pressScale(interaction, pressedScale = 0.985f, pressedAlpha = 0.92f, enabled = enabled)
             .toggleable(
                 value = checked,
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(color = accents.active),
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
@@ -1395,7 +1354,7 @@ private fun SettingSwitchItem(
                     .clip(CircleShape)
                     .background(
                         if (checked) {
-                            ChartAccentTeal.copy(alpha = 0.16f)
+                            accents.active.copy(alpha = 0.16f)
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHigh
                         },
@@ -1406,7 +1365,7 @@ private fun SettingSwitchItem(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (checked) {
-                        ChartAccentTeal.copy(alpha = iconGlow.coerceIn(0.4f, 1f))
+                        accents.active.copy(alpha = iconGlow.coerceIn(0.4f, 1f))
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -1439,7 +1398,7 @@ private fun SettingSwitchItem(
             onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedTrackColor = ChartAccentTeal,
+                checkedTrackColor = accents.active,
             ),
             thumbContent = if (checked) {
                 {

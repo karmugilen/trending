@@ -1,7 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 package app.karmugil.trending.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -28,15 +27,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,8 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,12 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.R
 import app.karmugil.trending.logic.FeedVisibility
+import app.karmugil.trending.ui.motion.AnimatedFilterChip
+import app.karmugil.trending.ui.motion.MotionDuration
+import app.karmugil.trending.ui.motion.MotionSpecs
 
-// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
-private val OnboardCardShape = RoundedCornerShape(14.dp)
-private val ChartAccentTeal = Color(0xFF00897B)
-private val ChartAccentBlue = Color(0xFF1E88E5)
-private const val OnboardAnimMs = 220
+private const val OnboardAnimMs = MotionDuration.ThemeSwap
 private const val TOTAL_STEPS = 3
 
 private val InterestChips = listOf(
@@ -96,20 +89,6 @@ data class OnboardingResult(
     val showTrendshift: Boolean = true,
     val showNew: Boolean = true,
 )
-
-@Composable
-private fun Modifier.onboardChipScale(selected: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && selected) 1.04f else 1f,
-        animationSpec = tween(if (reduce) 0 else OnboardAnimMs, easing = FastOutSlowInEasing),
-        label = "onboardChip",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
 
 /**
  * First-run walkthrough: welcome → feeds & interests → getting around.
@@ -211,7 +190,7 @@ fun OnboardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    shape = OnboardCardShape,
+                    shape = TrendingCorners.card,
                 ) {
                     Text(stringResource(R.string.onboard_next), style = MaterialTheme.typography.titleMedium)
                 }
@@ -225,7 +204,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
-                        shape = OnboardCardShape,
+                        shape = TrendingCorners.card,
                     ) {
                         Text(stringResource(R.string.onboard_back))
                     }
@@ -234,7 +213,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
-                        shape = OnboardCardShape,
+                        shape = TrendingCorners.card,
                     ) {
                         Text(
                             text = if (step < TOTAL_STEPS - 1) {
@@ -267,14 +246,14 @@ private fun WelcomeStep(movingDots: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(148.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(TrendingCorners.section)
                 .semantics { contentDescription = "Quiet welcome dots" },
         )
         Text(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.displaySmall,
             fontWeight = FontWeight.Bold,
-            color = ChartAccentTeal,
+            color = LocalTrendingAccents.current.active,
         )
         Text(
             text = stringResource(R.string.onboard_welcome_tagline),
@@ -301,7 +280,7 @@ private fun BenefitBullet(text: String) {
                 .padding(top = 8.dp)
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(ChartAccentTeal),
+                .background(LocalTrendingAccents.current.active),
         )
         Text(
             text = text,
@@ -354,13 +333,14 @@ private fun FeedsAndInterestsStep(
         ) {
             for ((titleRes, subRes, state) in feeds) {
                 val (on, toggle) = state
-                FilterChip(
+                AnimatedFilterChip(
                     selected = on,
                     onClick = toggle,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onboardChipScale(on),
-                    shape = OnboardCardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = TrendingCorners.card,
+                    selectedContainerColor = LocalTrendingAccents.current.activeContainer,
+                    selectedLabelColor = LocalTrendingAccents.current.onActiveContainer,
+                    selectedBorderColor = LocalTrendingAccents.current.active.copy(alpha = 0.55f),
                     label = {
                         Column(Modifier.padding(vertical = 6.dp)) {
                             Text(
@@ -371,14 +351,14 @@ private fun FeedsAndInterestsStep(
                             Text(
                                 text = stringResource(subRes),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (on) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                color = if (on) {
+                                    LocalTrendingAccents.current.onActiveContainer.copy(alpha = 0.85f)
+                                } else {
+                                    colors.onSurfaceVariant
+                                },
                             )
                         }
                     },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primaryContainer,
-                        selectedLabelColor = colors.onPrimaryContainer,
-                    ),
                 )
             }
         }
@@ -403,20 +383,15 @@ private fun FeedsAndInterestsStep(
         ) {
             for ((labelRes, key) in InterestChips) {
                 val on = key in selected
-                FilterChip(
+                AnimatedFilterChip(
                     selected = on,
                     onClick = { onToggleInterest(key) },
-                    modifier = Modifier.onboardChipScale(on),
                     label = {
                         Text(
                             text = stringResource(labelRes),
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primaryContainer,
-                        selectedLabelColor = colors.onPrimaryContainer,
-                    ),
                 )
             }
         }
@@ -448,7 +423,7 @@ private fun GesturesAndNavStep() {
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = OnboardCardShape,
+            shape = TrendingCorners.card,
             color = colors.surfaceContainer,
         ) {
             Column(
@@ -462,7 +437,7 @@ private fun GesturesAndNavStep() {
                     Icon(
                         imageVector = NavIcons.Swipe,
                         contentDescription = null,
-                        tint = ChartAccentBlue,
+                        tint = LocalTrendingAccents.current.hn,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
@@ -478,7 +453,7 @@ private fun GesturesAndNavStep() {
                 ) {
                     Surface(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = TrendingCorners.chip,
                         color = colors.primaryContainer,
                     ) {
                         Row(
@@ -503,7 +478,7 @@ private fun GesturesAndNavStep() {
                     }
                     Surface(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = TrendingCorners.chip,
                         color = colors.secondaryContainer,
                     ) {
                         Row(
@@ -537,7 +512,7 @@ private fun GesturesAndNavStep() {
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = OnboardCardShape,
+            shape = TrendingCorners.card,
             color = colors.surfaceContainer,
         ) {
             Column(
@@ -552,7 +527,7 @@ private fun GesturesAndNavStep() {
                 )
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = TrendingCorners.banner,
                     color = colors.surfaceContainerLow,
                 ) {
                     Row(
@@ -584,7 +559,8 @@ private fun PreviewNavChip(
     selected: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tint = if (selected) ChartAccentTeal else colors.onSurfaceVariant
+    val accents = LocalTrendingAccents.current
+    val tint = if (selected) accents.active else colors.onSurfaceVariant
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -604,9 +580,9 @@ private fun PreviewNavChip(
             val cy = size.height / 2f
             val cx = size.width / 2f
             val gap = 5.5.dp.toPx()
-            drawCircle(ChartAccentTeal.copy(alpha = 0.55f), r * 0.85f, Offset(cx - gap, cy))
-            drawCircle(ChartAccentTeal, r, Offset(cx, cy))
-            drawCircle(ChartAccentTeal.copy(alpha = 0.55f), r * 0.85f, Offset(cx + gap, cy))
+            drawCircle(accents.active.copy(alpha = 0.55f), r * 0.85f, Offset(cx - gap, cy))
+            drawCircle(accents.active, r, Offset(cx, cy))
+            drawCircle(accents.active.copy(alpha = 0.55f), r * 0.85f, Offset(cx + gap, cy))
         }
     }
 }
@@ -623,9 +599,10 @@ private fun PageDots(count: Int, current: Int) {
     ) {
         repeat(count) { i ->
             val selected = i == current
+            val accents = LocalTrendingAccents.current
             val size by animateFloatAsState(
                 targetValue = if (selected) 8f else 6f,
-                animationSpec = tween(if (reduce) 0 else OnboardAnimMs),
+                animationSpec = MotionSpecs.tweenOrSnap(OnboardAnimMs, reduce),
                 label = "pageDot",
             )
             Box(
@@ -634,7 +611,7 @@ private fun PageDots(count: Int, current: Int) {
                     .size(size.dp)
                     .clip(CircleShape)
                     .background(
-                        if (selected) ChartAccentTeal else {
+                        if (selected) accents.active else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         },
                     ),

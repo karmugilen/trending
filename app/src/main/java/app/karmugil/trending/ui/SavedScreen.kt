@@ -1,15 +1,12 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 package app.karmugil.trending.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -42,7 +38,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +51,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +64,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -90,41 +84,11 @@ import app.karmugil.trending.logic.filterAndSortSaved
 import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
 import app.karmugil.trending.logic.isRepoRead
+import app.karmugil.trending.ui.motion.AnimatedFilterChip
+import app.karmugil.trending.ui.motion.pressScale
 import kotlinx.coroutines.launch
 
-// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
-private val SavedCardShape = RoundedCornerShape(14.dp)
-private val ChartAccentTeal = Color(0xFF00897B)
-private val ChartAccentBlue = Color(0xFF1E88E5)
 private const val SavedAnimMs = 220
-
-@Composable
-private fun Modifier.savedPressScale(pressed: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && pressed) 0.985f else 1f,
-        animationSpec = tween(if (reduce) 0 else 120),
-        label = "savedPress",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
-
-@Composable
-private fun Modifier.savedChipScale(selected: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && selected) 1.05f else 1f,
-        animationSpec = tween(if (reduce) 0 else SavedAnimMs, easing = FastOutSlowInEasing),
-        label = "savedChip",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
 
 @Composable
 private fun savedFadeInSpec() = tween<Float>(if (LocalReduceMotion.current) 0 else SavedAnimMs)
@@ -292,7 +256,7 @@ fun SavedScreen(
                                     .semantics { contentDescription = "Search saved stories" },
                                 placeholder = { Text("Search saved") },
                                 singleLine = true,
-                                shape = SavedCardShape,
+                                shape = TrendingCorners.card,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Filled.Search,
@@ -321,10 +285,9 @@ fun SavedScreen(
                                     contentType = { "filter_chip" },
                                 ) { option ->
                                     val selected = option == filter
-                                    FilterChip(
+                                    AnimatedFilterChip(
                                         selected = selected,
                                         onClick = { filterName = option.name },
-                                        modifier = Modifier.savedChipScale(selected),
                                         label = { Text(option.label, maxLines = 1) },
                                     )
                                 }
@@ -349,7 +312,7 @@ fun SavedScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(150.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(TrendingCorners.section)
                                         .semantics { contentDescription = "Calm dots while nothing is saved" },
                                 )
                                 Text(
@@ -436,7 +399,7 @@ fun SavedScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .clip(SavedCardShape)
+                                                .clip(TrendingCorners.card)
                                                 .background(colors.errorContainer)
                                                 .padding(horizontal = 20.dp)
                                                 .semantics { contentDescription = "Remove from saved" },
@@ -517,12 +480,12 @@ private fun SavedCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
     val fontScale = LocalDensity.current.fontScale
     val story = item.story
     val hn = story.id.startsWith("hn:")
     val gh = story.id.startsWith("gh:") || story.id.startsWith("ts:")
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val siteText = remember(item.story.id, story.domain, story.meta, hn, gh) {
         buildList {
             add(
@@ -541,14 +504,14 @@ private fun SavedCard(
     }
     val sourceTint = when {
         read -> colors.onSurfaceVariant.copy(alpha = 0.55f)
-        hn -> ChartAccentBlue
-        gh -> ChartAccentTeal
-        else -> colors.primary
+        hn -> accents.hn
+        gh -> accents.github
+        else -> accents.world
     }
 
     Surface(
         modifier = modifier
-            .savedPressScale(pressed)
+            .pressScale(interaction, pressedScale = 0.985f)
             .semantics {
                 contentDescription = buildString {
                     append(story.title)
@@ -558,14 +521,14 @@ private fun SavedCard(
                     append(". Saved for later")
                 }
             },
-        shape = SavedCardShape,
+        shape = TrendingCorners.card,
         color = if (read) colors.surfaceContainerLowest else colors.surfaceContainer,
     ) {
         Column(
             modifier = Modifier
                 .clickable(
                     interactionSource = interaction,
-                    indication = null,
+                    indication = ripple(color = accents.active),
                     onClick = onOpen,
                 )
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
@@ -648,7 +611,7 @@ private fun SavedCard(
                     Icon(
                         imageVector = AppIcons.Bookmark,
                         contentDescription = "Remove from saved",
-                        tint = ChartAccentTeal,
+                        tint = accents.active,
                         modifier = Modifier.size(18.dp),
                     )
                 }

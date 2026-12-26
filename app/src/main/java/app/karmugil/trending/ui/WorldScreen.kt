@@ -1,11 +1,8 @@
 package app.karmugil.trending.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -27,13 +23,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -50,40 +46,8 @@ import app.karmugil.trending.data.WorldNewsItem
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.ui.feed.DotSkeletonCard
-
-// Private until Agent M lands shared accent/motion helpers — easy to swap at merge.
-private val WorldCardShape = RoundedCornerShape(14.dp)
-private val ChartAccentTeal = Color(0xFF00897B)
-private val ChartAccentBlue = Color(0xFF1E88E5)
-private const val WorldAnimMs = 220
-
-@Composable
-private fun Modifier.worldPressScale(pressed: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && pressed) 0.985f else 1f,
-        animationSpec = tween(if (reduce) 0 else 120),
-        label = "worldPress",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
-
-@Composable
-private fun Modifier.worldSaveScale(saved: Boolean): Modifier {
-    val reduce = LocalReduceMotion.current
-    val scale by animateFloatAsState(
-        targetValue = if (!reduce && saved) 1.08f else 1f,
-        animationSpec = tween(if (reduce) 0 else WorldAnimMs, easing = FastOutSlowInEasing),
-        label = "worldSave",
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+import app.karmugil.trending.ui.motion.MotionSpecs
+import app.karmugil.trending.ui.motion.pressScale
 
 /** World tab body: In the news, Most read, attribution. */
 fun LazyListScope.worldFeedList(
@@ -200,19 +164,19 @@ private fun WorldNewsCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .worldPressScale(pressed)
+            .pressScale(interaction, pressedScale = 0.985f)
             .semantics { contentDescription = "${item.headline}. In the news" }
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(color = accents.world),
                 onClick = onOpen,
             ),
-        shape = WorldCardShape,
+        shape = TrendingCorners.card,
         color = colors.surfaceContainer,
     ) {
         Row(
@@ -229,7 +193,7 @@ private fun WorldNewsCard(
                 Text(
                     stringResource(R.string.world_news_badge),
                     style = MaterialTheme.typography.labelSmall,
-                    color = ChartAccentBlue,
+                    color = accents.world,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
@@ -258,14 +222,14 @@ private fun WorldMostReadCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
     val series = remember(item.id, item.viewHistory) { item.growthSeries() }
     val axis = remember(item.viewHistory.size) { worldSparkAxisLabels(item.viewHistory.size) }
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .worldPressScale(pressed)
+            .pressScale(interaction, pressedScale = 0.985f)
             .semantics {
                 contentDescription = buildString {
                     append("Rank $rank. ")
@@ -275,10 +239,10 @@ private fun WorldMostReadCard(
             }
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(color = accents.world),
                 onClick = onOpen,
             ),
-        shape = WorldCardShape,
+        shape = TrendingCorners.card,
         color = colors.surfaceContainer,
     ) {
         Column(
@@ -294,7 +258,7 @@ private fun WorldMostReadCard(
                     "#$rank",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = ChartAccentTeal,
+                    color = accents.active,
                     modifier = Modifier.padding(top = 2.dp),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -337,13 +301,13 @@ private fun WorldMostReadCard(
                                 Icon(
                                     AppIcons.TrendingUp,
                                     contentDescription = null,
-                                    tint = ChartAccentTeal,
+                                    tint = accents.positive,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     stringResource(R.string.world_rising),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ChartAccentTeal,
+                                    color = accents.positive,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                 )
@@ -362,7 +326,7 @@ private fun WorldMostReadCard(
                     startLabel = axis.first,
                     midLabel = axis.second,
                     endLabel = axis.third,
-                    color = ChartAccentBlue,
+                    color = accents.world,
                     trackColor = colors.onSurfaceVariant.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
                 )
@@ -374,16 +338,26 @@ private fun WorldMostReadCard(
 @Composable
 private fun WorldSaveButton(saved: Boolean, onToggleSaved: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (!reduce && saved) 1.08f else 1f,
+        animationSpec = MotionSpecs.popSpring(reduce),
+        label = "worldSave",
+    )
     IconButton(
         onClick = onToggleSaved,
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .worldSaveScale(saved),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
     ) {
         Icon(
             if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
             contentDescription = if (saved) "Remove from saved" else "Save for later",
-            tint = if (saved) ChartAccentTeal else colors.onSurfaceVariant,
+            tint = if (saved) accents.active else colors.onSurfaceVariant,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -415,7 +389,7 @@ private fun EmptyWorld(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(140.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(TrendingCorners.section)
                 .semantics { contentDescription = "Calm dots while World is empty" },
         )
         Text(
@@ -437,9 +411,10 @@ private fun EmptyWorld(modifier: Modifier = Modifier) {
 @Composable
 private fun WorldTroubleBanner(text: String, onRetry: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
+    val accents = LocalTrendingAccents.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = TrendingCorners.banner,
         color = colors.surfaceContainerHigh,
     ) {
         Row(
@@ -458,7 +433,7 @@ private fun WorldTroubleBanner(text: String, onRetry: () -> Unit, modifier: Modi
                 onClick = onRetry,
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-                Text("Retry", color = ChartAccentTeal, fontWeight = FontWeight.Bold)
+                Text("Retry", color = accents.active, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -473,7 +448,7 @@ private fun WorldErrorCard(message: String, onRetry: () -> Unit, modifier: Modif
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = TrendingCorners.banner,
             color = colors.errorContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
