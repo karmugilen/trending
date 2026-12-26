@@ -1,11 +1,5 @@
 package app.karmugil.trending.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,24 +10,25 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,33 +37,37 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.Briefing
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.Story
-import app.karmugil.trending.logic.briefingItemCount
+import app.karmugil.trending.logic.briefingUniqueStories
+import app.karmugil.trending.logic.radarHeadline
 
-/** "Since you last looked" Personal Radar Briefing. */
+/** Daily "catch up" briefing page. */
 @Composable
 fun RadarScreen(
     briefing: Briefing?,
+    loading: Boolean,
     nowSec: Long,
     seen: List<String> = emptyList(),
-    onBack: () -> Unit,
+    bottomBarPadding: Dp = 0.dp,
     onOpen: (Story) -> Unit,
     onOpenThread: (Story) -> Unit,
     onToggleSave: (Story) -> Unit,
@@ -76,9 +75,25 @@ fun RadarScreen(
     onMarkCaughtUp: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val colors = MaterialTheme.colorScheme
-    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+
+    val seenSet = remember(seen) { seen.toHashSet() }
+    val uniqueStories = remember(briefing) {
+        if (briefing == null) emptyList() else briefingUniqueStories(briefing)
+    }
+    val totalCount = uniqueStories.size
+    val readCount = remember(uniqueStories, seenSet) {
+        uniqueStories.count { it.id in seenSet }
+    }
+    val headline = remember(briefing, totalCount, nowSec, loading) {
+        when {
+            briefing == null && loading -> "Checking radar…"
+            briefing == null -> "Pull or tap refresh to load"
+            else -> radarHeadline(totalCount, briefing.periodStart, nowSec)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -89,162 +104,205 @@ fun RadarScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp)
+                .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter),
         ) {
-            // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.onBackground)
-                }
-                Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
-                    Text(
-                        "Daily Radar",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onBackground,
+            RadarDotHeader(
+                headline = headline,
+                loading = loading,
+                canMarkAll = totalCount > 0,
+                onMarkCaughtUp = onMarkCaughtUp,
+                onRefresh = onRefresh,
+            )
+
+            if (briefing != null && totalCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DotProgress(
+                        done = readCount,
+                        total = totalCount,
+                        modifier = Modifier.weight(1f),
                     )
-                    val timeText = if (briefing != null && briefing.periodStart > 0) {
-                        val n = briefingItemCount(briefing)
-                        val items = if (n == 1) "1 item" else "$n items"
-                        "Since ${TrendingCore.fmtAgo(briefing.periodStart, nowSec)} · $items"
-                    } else {
-                        "Since you last looked"
-                    }
                     Text(
-                        timeText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.primary,
+                        text = "$readCount/$totalCount read",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
                     )
-                }
-                TextButton(onClick = onBack) {
-                    Text("Feed")
-                }
-                IconButton(onClick = onMarkCaughtUp) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = "Mark all as read", tint = colors.onSurfaceVariant)
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = colors.onSurfaceVariant)
                 }
             }
 
-            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = colors.outlineVariant.copy(alpha = 0.4f),
+            )
 
-            if (briefing == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Gathering radar signals…", color = colors.onSurfaceVariant)
-                }
-                return@Column
-            }
+            val listBottomPadding = navBottom + bottomBarPadding + 24.dp
 
-            val seenSet = remember(seen) { seen.toHashSet() }
-            val isRead = { id: String -> id in seenSet }
-
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom + 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                // Section: Affects your stack
-                if (briefing.affectsYou.isNotEmpty()) {
-                    item {
-                        RadarSectionHeader(
-                            title = "AFFECTS YOUR STACK",
-                            desc = "Dependencies in your stack with security advisories or breakouts",
-                            badgeColor = colors.error,
-                        )
-                    }
-                    items(briefing.affectsYou, key = { "affects_${it.id}" }) { story ->
-                        RadarStoryCard(
-                            story = story,
-                            nowSec = nowSec,
-                            read = isRead(story.id),
-                            onOpen = onOpen,
-                            onOpenThread = onOpenThread,
-                            onToggleSave = onToggleSave,
-                            saved = isSaved(story.id),
-                            highlight = story.affectsStack.ifEmpty { "stack dependency" },
-                        )
+            when {
+                briefing == null && loading -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 12.dp,
+                            bottom = listBottomPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(4) { i ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceContainer,
+                            ) {
+                                DotSkeleton(
+                                    seed = i + 3,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(92.dp)
+                                        .padding(8.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
-                // Section: Broke out
-                if (briefing.brokeOut.isNotEmpty()) {
-                    item {
-                        RadarSectionHeader(
-                            title = "BROKE OUT",
-                            desc = "Gaining velocity rapidly in the last few hours",
-                            badgeColor = colors.primary,
-                        )
-                    }
-                    items(briefing.brokeOut, key = { "broke_${it.id}" }) { story ->
-                        RadarStoryCard(
-                            story = story,
-                            nowSec = nowSec,
-                            read = isRead(story.id),
-                            onOpen = onOpen,
-                            onOpenThread = onOpenThread,
-                            onToggleSave = onToggleSave,
-                            saved = isSaved(story.id),
-                        )
+                briefing == null || totalCount == 0 -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 24.dp,
+                            bottom = listBottomPadding,
+                        ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        item(key = "empty") {
+                            RadarEmptyState(
+                                onRefresh = onRefresh,
+                            )
+                        }
                     }
                 }
 
-                // Section: Cross-Source
-                if (briefing.crossSource.isNotEmpty()) {
-                    item {
-                        RadarSectionHeader(
-                            title = "CROSS-SOURCE PROJECT",
-                            desc = "Trending on both Hacker News and GitHub simultaneously",
-                            badgeColor = colors.tertiary,
-                        )
-                    }
-                    items(briefing.crossSource, key = { "cross_${it.id}" }) { story ->
-                        RadarStoryCard(
-                            story = story,
-                            nowSec = nowSec,
-                            read = isRead(story.id),
-                            onOpen = onOpen,
-                            onOpenThread = onOpenThread,
-                            onToggleSave = onToggleSave,
-                            saved = isSaved(story.id),
-                            badgeText = "On HN & GitHub",
-                        )
-                    }
-                }
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 12.dp,
+                            bottom = listBottomPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (briefing.affectsYou.isNotEmpty()) {
+                            item(key = "hdr_affects") {
+                                RadarSectionHeader(
+                                    title = "AFFECTS YOUR STACK",
+                                    dotColor = colors.error,
+                                )
+                            }
+                            items(briefing.affectsYou, key = { "affects_${it.id}" }) { story ->
+                                RadarStoryCard(
+                                    story = story,
+                                    nowSec = nowSec,
+                                    read = story.id in seenSet,
+                                    saved = isSaved(story.id),
+                                    badge = if (story.affectsStack.isNotEmpty()) {
+                                        "Affects ${story.affectsStack}"
+                                    } else {
+                                        "Affects stack"
+                                    },
+                                    badgeIsAlert = true,
+                                    onOpen = onOpen,
+                                    onOpenThread = onOpenThread,
+                                    onToggleSave = onToggleSave,
+                                )
+                            }
+                        }
 
-                // Section: For you
-                if (briefing.forYou.isNotEmpty()) {
-                    item {
-                        RadarSectionHeader(
-                            title = "FOR YOUR INTERESTS",
-                            desc = "Matched your selected topics and keywords",
-                            badgeColor = colors.secondary,
-                        )
-                    }
-                    items(briefing.forYou, key = { "for_${it.id}" }) { story ->
-                        RadarStoryCard(
-                            story = story,
-                            nowSec = nowSec,
-                            read = isRead(story.id),
-                            onOpen = onOpen,
-                            onOpenThread = onOpenThread,
-                            onToggleSave = onToggleSave,
-                            saved = isSaved(story.id),
-                        )
-                    }
-                }
+                        if (briefing.brokeOut.isNotEmpty()) {
+                            item(key = "hdr_broke") {
+                                RadarSectionHeader(
+                                    title = "BROKE OUT",
+                                    dotColor = colors.primary,
+                                )
+                            }
+                            items(briefing.brokeOut, key = { "broke_${it.id}" }) { story ->
+                                RadarStoryCard(
+                                    story = story,
+                                    nowSec = nowSec,
+                                    read = story.id in seenSet,
+                                    saved = isSaved(story.id),
+                                    badge = story.tag,
+                                    badgeIsAlert = story.tag.isNotEmpty() || story.has(Flags.SECURITY),
+                                    onOpen = onOpen,
+                                    onOpenThread = onOpenThread,
+                                    onToggleSave = onToggleSave,
+                                )
+                            }
+                        }
 
-                // Caught up card
-                item {
-                    CaughtUpCard(
-                        count = briefing.caughtUpCount,
-                        onMarkCaughtUp = onMarkCaughtUp,
-                    )
+                        if (briefing.crossSource.isNotEmpty()) {
+                            item(key = "hdr_cross") {
+                                RadarSectionHeader(
+                                    title = "CROSS-SOURCE",
+                                    dotColor = colors.tertiary,
+                                )
+                            }
+                            items(briefing.crossSource, key = { "cross_${it.id}" }) { story ->
+                                RadarStoryCard(
+                                    story = story,
+                                    nowSec = nowSec,
+                                    read = story.id in seenSet,
+                                    saved = isSaved(story.id),
+                                    badge = story.tag.ifEmpty { "HN & GitHub" },
+                                    badgeIsAlert = story.tag.isNotEmpty() || story.has(Flags.SECURITY),
+                                    onOpen = onOpen,
+                                    onOpenThread = onOpenThread,
+                                    onToggleSave = onToggleSave,
+                                )
+                            }
+                        }
+
+                        if (briefing.forYou.isNotEmpty()) {
+                            item(key = "hdr_for") {
+                                RadarSectionHeader(
+                                    title = "FOR YOU",
+                                    dotColor = colors.secondary,
+                                )
+                            }
+                            items(briefing.forYou, key = { "for_${it.id}" }) { story ->
+                                RadarStoryCard(
+                                    story = story,
+                                    nowSec = nowSec,
+                                    read = story.id in seenSet,
+                                    saved = isSaved(story.id),
+                                    badge = story.tag.ifEmpty { story.matched },
+                                    badgeIsAlert = story.tag.isNotEmpty() || story.has(Flags.SECURITY),
+                                    onOpen = onOpen,
+                                    onOpenThread = onOpenThread,
+                                    onToggleSave = onToggleSave,
+                                )
+                            }
+                        }
+
+                        item(key = "caught_up") {
+                            CaughtUpCard(
+                                reviewedCount = briefing.caughtUpCount.coerceAtLeast(totalCount),
+                                allRead = readCount >= totalCount,
+                                onMarkCaughtUp = onMarkCaughtUp,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -252,27 +310,114 @@ fun RadarScreen(
 }
 
 @Composable
-private fun RadarSectionHeader(title: String, desc: String, badgeColor: androidx.compose.ui.graphics.Color) {
+private fun RadarDotHeader(
+    headline: String,
+    loading: Boolean,
+    canMarkAll: Boolean,
+    onMarkCaughtUp: () -> Unit,
+    onRefresh: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(8.dp).clip(CircleShape).background(badgeColor),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.2.sp,
-                color = colors.onBackground,
-            )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 96.dp),
+    ) {
+        DotRadar(
+            modifier = Modifier.matchParentSize(),
+            moving = loading,
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            colors.background.copy(alpha = 0.88f),
+                            colors.background.copy(alpha = 0.64f),
+                            colors.background.copy(alpha = 0.84f),
+                        ),
+                    ),
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.Center)
+                .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Radar",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (canMarkAll) {
+                IconButton(
+                    onClick = onMarkCaughtUp,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = NavIcons.DoneAll,
+                        contentDescription = "Mark all as read",
+                        tint = colors.onBackground,
+                    )
+                }
+            }
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Refresh radar",
+                    tint = colors.onBackground,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun RadarSectionHeader(title: String, dotColor: Color) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
         Text(
-            desc,
-            style = MaterialTheme.typography.bodySmall,
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
             color = colors.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, top = 2.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -281,178 +426,115 @@ private fun RadarSectionHeader(title: String, desc: String, badgeColor: androidx
 private fun RadarStoryCard(
     story: Story,
     nowSec: Long,
-    read: Boolean = false,
+    read: Boolean,
+    saved: Boolean,
+    badge: String,
+    badgeIsAlert: Boolean,
     onOpen: (Story) -> Unit,
     onOpenThread: (Story) -> Unit,
     onToggleSave: (Story) -> Unit,
-    saved: Boolean,
-    highlight: String = "",
-    badgeText: String = "",
 ) {
     val colors = MaterialTheme.colorScheme
-    val isCritical = !read && (highlight.isNotEmpty() || story.tag.isNotEmpty() || story.has(Flags.SECURITY))
-    val critTransition = rememberInfiniteTransition(label = "radarCrit")
-    val pulseAlpha by critTransition.animateFloat(
-        initialValue = if (isCritical) 0.35f else 1.0f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-        label = "radarPulse",
-    )
-    val activePulse = if (isCritical) pulseAlpha else 1f
+    val isAlert = !read && badgeIsAlert
+    val metaLine = remember(story.id, story.score, story.heat, story.domain, story.t, nowSec) {
+        buildList {
+            if (story.domain.isNotEmpty()) add(story.domain)
+            add("${TrendingCore.fmtCompact(story.score)} pts")
+            if (story.heat >= 10.0) add("+${story.heat.toInt()}/h")
+            add(TrendingCore.fmtAgo(story.t, nowSec))
+        }.joinToString(" · ")
+    }
+    val hasThread = story.talk.isNotEmpty() && story.talk != story.url && story.extra > 0
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onOpen(story) },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = when {
                 read -> colors.surfaceContainerLowest
-                isCritical -> colors.errorContainer.copy(alpha = 0.14f)
+                isAlert -> colors.errorContainer.copy(alpha = 0.16f)
                 else -> colors.surfaceContainer
-            }
+            },
         ),
-        border = if (isCritical) BorderStroke(1.dp, colors.error.copy(alpha = activePulse * 0.45f)) else null,
+        border = if (isAlert) BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)) else null,
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Badges row
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (highlight.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (read) colors.errorContainer.copy(alpha = 0.45f) else colors.errorContainer,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .background(if (read) colors.onErrorContainer.copy(alpha = 0.4f) else colors.onErrorContainer.copy(alpha = activePulse), CircleShape)
-                            )
-                            Text(
-                                "⚡ Affects: $highlight",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (read) colors.onErrorContainer.copy(alpha = 0.6f) else colors.onErrorContainer,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (badge.isNotEmpty()) {
+                val container = when {
+                    badgeIsAlert && !read -> colors.errorContainer
+                    badgeIsAlert -> colors.errorContainer.copy(alpha = 0.45f)
+                    !read -> colors.tertiaryContainer
+                    else -> colors.tertiaryContainer.copy(alpha = 0.45f)
                 }
-                if (badgeText.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (read) colors.tertiaryContainer.copy(alpha = 0.45f) else colors.tertiaryContainer,
-                    ) {
-                        Text(
-                            badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (read) colors.onTertiaryContainer.copy(alpha = 0.6f) else colors.onTertiaryContainer,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                val content = when {
+                    badgeIsAlert -> colors.onErrorContainer
+                    else -> colors.onTertiaryContainer
                 }
-                if (story.tag.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (read) colors.errorContainer.copy(alpha = 0.45f) else colors.errorContainer,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .background(if (read) colors.onErrorContainer.copy(alpha = 0.4f) else colors.onErrorContainer.copy(alpha = activePulse), CircleShape)
-                            )
-                            Text(
-                                story.tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (read) colors.onErrorContainer.copy(alpha = 0.6f) else colors.onErrorContainer,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-                if (story.sparkline.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = container,
+                ) {
                     Text(
-                        story.sparkline,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (read) colors.onSurfaceVariant.copy(alpha = 0.5f) else colors.primary,
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = content.copy(alpha = if (read) 0.65f else 1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    TrendingCore.fmtAgo(story.t, nowSec),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.6f else 1f),
-                )
             }
 
-            // Title
             Text(
-                story.title,
+                text = story.title,
+                modifier = Modifier.padding(end = 8.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
-                color = if (read) colors.onSurfaceVariant.copy(alpha = 0.75f) else colors.onSurface,
+                color = if (read) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            if (story.blurb.isNotEmpty()) {
-                Text(
-                    story.blurb,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.6f else 0.9f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Stats row
             Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "▲ ${TrendingCore.fmtCompact(story.score)} pts",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.6f else 1f),
+                    text = metaLine,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (story.heat >= 10.0) {
-                    Text(
-                        " · +${story.heat.toInt()}/hr",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (read) colors.onSurfaceVariant.copy(alpha = 0.6f) else colors.primary,
-                        fontWeight = FontWeight.Medium,
-                    )
+                if (hasThread) {
+                    IconButton(
+                        onClick = { onOpenThread(story) },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Comment,
+                            contentDescription = "Open discussion (${story.extra.toInt()} comments)",
+                            tint = colors.onSurfaceVariant.copy(alpha = if (read) 0.55f else 1f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-                if (story.extra > 0) {
-                    Text(
-                        " · ${story.extra.toInt()} comments",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant.copy(alpha = if (read) 0.6f else 1f),
-                        modifier = Modifier.clickable { onOpenThread(story) },
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { onToggleSave(story) }, modifier = Modifier.size(28.dp)) {
+                IconButton(
+                    onClick = { onToggleSave(story) },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
                     Icon(
-                        if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
-                        contentDescription = "Save",
-                        tint = if (saved) colors.primary else colors.onSurfaceVariant.copy(alpha = if (read) 0.5f else 1f),
-                        modifier = Modifier.size(16.dp),
+                        imageVector = if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                        contentDescription = if (saved) "Remove from saved" else "Save story",
+                        tint = if (saved) colors.primary else colors.onSurfaceVariant.copy(alpha = if (read) 0.55f else 1f),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -461,43 +543,92 @@ private fun RadarStoryCard(
 }
 
 @Composable
-private fun CaughtUpCard(count: Int, onMarkCaughtUp: () -> Unit) {
+private fun RadarEmptyState(
+    onRefresh: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        DotLandscape(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .clip(RoundedCornerShape(16.dp)),
+        )
+        Text(
+            text = "All caught up",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = "Nothing new since you last looked.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        OutlinedButton(
+            onClick = onRefresh,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Refresh")
+        }
+    }
+}
+
+@Composable
+private fun CaughtUpCard(
+    reviewedCount: Int,
+    allRead: Boolean,
+    onMarkCaughtUp: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
-            .clickable(onClick = onMarkCaughtUp),
+            .padding(top = 8.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHighest.copy(alpha = 0.5f)),
+        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                Icons.Filled.CheckCircle,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(36.dp),
+            DotLandscape(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+                    .clip(RoundedCornerShape(12.dp)),
             )
             Text(
-                "You're all caught up! ✓",
+                text = if (allRead) "All caught up" else "Done with this briefing?",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
+                textAlign = TextAlign.Center,
             )
             Text(
-                "Reviewed $count items across Hacker News and GitHub. Your radar is clear.",
+                text = "$reviewedCount ${if (reviewedCount == 1) "item" else "items"} in this catch-up.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
             Button(
                 onClick = onMarkCaughtUp,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(NavIcons.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Mark all as read")
             }

@@ -1,6 +1,7 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
 package app.karmugil.trending.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,49 +10,77 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.Saved
 import app.karmugil.trending.logic.Flags
+import app.karmugil.trending.logic.SavedFilter
+import app.karmugil.trending.logic.SavedSort
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.filterAndSortSaved
 import kotlinx.coroutines.launch
 
-/** Stories kept for later, newest first. */
+/** Reading list of saved stories with search, sort, filters, and swipe-to-remove. */
 @Composable
 fun SavedScreen(
     saved: List<Saved>,
+    seen: List<String>,
+    swipeActions: Boolean,
     nowSec: Long,
-    onBack: () -> Unit,
+    bottomBarPadding: Dp = 0.dp,
     onOpen: (Story) -> Unit,
     onOpenThread: (Story) -> Unit,
     onShare: (Story) -> Unit,
@@ -61,77 +90,317 @@ fun SavedScreen(
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    BackHandler(onBack = onBack)
-    // The Surface sets the text and icon color for everything on the page.
+    val listState = rememberLazyListState()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterName by rememberSaveable { mutableStateOf(SavedFilter.ALL.name) }
+    var sortName by rememberSaveable { mutableStateOf(SavedSort.NEWEST.name) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    val filter = remember(filterName) {
+        SavedFilter.entries.firstOrNull { it.name == filterName } ?: SavedFilter.ALL
+    }
+    val sort = remember(sortName) {
+        SavedSort.entries.firstOrNull { it.name == sortName } ?: SavedSort.NEWEST
+    }
+    val seenSet = remember(seen) { seen.toHashSet() }
+    val visible = remember(saved, query, filter, sort, seenSet) {
+        filterAndSortSaved(saved, query, filter, sort, seenSet)
+    }
+
+    fun removeWithUndo(item: Saved) {
+        val before = saved
+        onRemove(item.story)
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar("Removed from saved", actionLabel = "Undo")
+            if (result == SnackbarResult.ActionPerformed) onRestore(before)
+        }
+    }
+
     Surface(Modifier.fillMaxSize(), color = colors.background) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
             LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+                    .align(Alignment.TopCenter),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = navBottom + bottomBarPadding + 24.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                item(key = "top") {
+                item(key = "header") {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text("Saved", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                when (saved.size) {
-                                    0 -> "Nothing here yet"
-                                    1 -> "1 story"
-                                    else -> "${saved.size} stories"
-                                },
+                                text = "Saved",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countText = when {
+                                saved.isEmpty() -> "0 saved"
+                                query.isNotBlank() || filter != SavedFilter.ALL ->
+                                    "${visible.size} of ${saved.size} · ${sort.label}"
+                                saved.size == 1 -> "1 story · ${sort.label}"
+                                else -> "${saved.size} stories · ${sort.label}"
+                            }
+                            Text(
+                                text = countText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                }
-                if (saved.isEmpty()) {
-                    item(key = "empty") {
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(AppIcons.BookmarkBorder, contentDescription = null, tint = colors.primary, modifier = Modifier.size(40.dp))
-                            Text("Nothing saved yet", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Tap the bookmark on any story or repo to keep it here. Saved items stay after they leave the feed.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-                items(saved, key = { it.story.id }) { item ->
-                    SavedCard(
-                        item = item,
-                        nowSec = nowSec,
-                        onOpen = { onOpen(item.story) },
-                        onOpenThread = { onOpenThread(item.story) },
-                        onShare = { onShare(item.story) },
-                        onRemove = {
-                            val before = saved
-                            onRemove(item.story)
-                            scope.launch {
-                                snackbar.currentSnackbarData?.dismiss()
-                                val result = snackbar.showSnackbar("Removed from saved", actionLabel = "Undo")
-                                if (result == SnackbarResult.ActionPerformed) onRestore(before)
+                        if (saved.isNotEmpty()) {
+                            Box {
+                                IconButton(
+                                    onClick = { sortMenuOpen = true },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = NavIcons.Sort,
+                                        contentDescription = "Sort saved stories",
+                                        tint = colors.onBackground,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenuOpen,
+                                    onDismissRequest = { sortMenuOpen = false },
+                                ) {
+                                    for (option in SavedSort.entries) {
+                                        val selected = option == sort
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = option.label,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                sortName = option.name
+                                                sortMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
                             }
-                        },
-                        modifier = Modifier.widthIn(max = 720.dp).animateItem(),
-                    )
+                        }
+                    }
+                }
+
+                if (saved.isNotEmpty()) {
+                    item(key = "controls") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = { Text("Search saved") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = colors.onSurfaceVariant,
+                                    )
+                                },
+                                trailingIcon = if (query.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = { query = "" },
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                        }
+                                    }
+                                } else null,
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                items(SavedFilter.entries, key = { it.name }) { option ->
+                                    val selected = option == filter
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { filterName = option.name },
+                                        label = { Text(option.label, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    saved.isEmpty() -> {
+                        item(key = "empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                DotLandscape(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(16.dp)),
+                                )
+                                Text(
+                                    text = "Nothing saved yet",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onBackground,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = "Tap the bookmark on any story to keep it here.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+
+                    visible.isEmpty() -> {
+                        item(key = "no_matches") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "No matching stories",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onBackground,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        query = ""
+                                        filterName = SavedFilter.ALL.name
+                                    },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text("Clear filters")
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        items(visible, key = { it.story.id }) { item ->
+                            val read = item.story.id in seenSet
+                            if (swipeActions) {
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                                            removeWithUndo(item)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                    enableDismissFromStartToEnd = false,
+                                    enableDismissFromEndToStart = true,
+                                    backgroundContent = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(colors.errorContainer)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.CenterEnd,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Remove",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.onErrorContainer,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = null,
+                                                    tint = colors.onErrorContainer,
+                                                )
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    SavedCard(
+                                        item = item,
+                                        read = read,
+                                        nowSec = nowSec,
+                                        onOpen = { onOpen(item.story) },
+                                        onOpenThread = { onOpenThread(item.story) },
+                                        onShare = { onShare(item.story) },
+                                        onRemove = { removeWithUndo(item) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            } else {
+                                SavedCard(
+                                    item = item,
+                                    read = read,
+                                    nowSec = nowSec,
+                                    onOpen = { onOpen(item.story) },
+                                    onOpenThread = { onOpenThread(item.story) },
+                                    onShare = { onShare(item.story) },
+                                    onRemove = { removeWithUndo(item) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars))
+
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = navBottom + bottomBarPadding + 8.dp),
+            )
         }
     }
 }
@@ -139,64 +408,112 @@ fun SavedScreen(
 @Composable
 private fun SavedCard(
     item: Saved,
+    read: Boolean,
     nowSec: Long,
     onOpen: () -> Unit,
     onOpenThread: () -> Unit,
     onShare: () -> Unit,
     onRemove: () -> Unit,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val story = item.story
     val hn = story.id.startsWith("hn:")
-    val shape = RoundedCornerShape(16.dp)
-    Surface(modifier.fillMaxWidth(), shape = shape, color = colors.surfaceContainer) {
+    val gh = story.id.startsWith("gh:")
+    val shape = RoundedCornerShape(14.dp)
+    val meta = remember(item.story.id, item.savedAt, nowSec) {
+        buildList {
+            add(
+                when {
+                    hn -> story.domain.ifEmpty { "Hacker News" }
+                    gh -> "GitHub"
+                    else -> story.domain.ifEmpty { "World" }
+                },
+            )
+            if (gh && story.meta.isNotEmpty()) add(story.meta)
+            if (story.has(Flags.SECURITY) && story.tag.isNotEmpty()) add(story.tag)
+            add("saved ${savedAgo(item.savedAt, nowSec)}")
+        }.joinToString(" · ")
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = if (read) colors.surfaceContainerLowest else colors.surfaceContainer,
+    ) {
         Column(
-            Modifier.clickable(onClick = onOpen).padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 4.dp),
+            modifier = Modifier
+                .clickable(onClick = onOpen)
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                story.title,
-                modifier = Modifier.padding(end = 10.dp),
+                text = story.title,
+                modifier = Modifier.padding(end = 8.dp),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 3,
+                fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
+                color = if (read) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val where = buildList {
-                add(if (hn) story.domain.ifEmpty { "Hacker News" } else "GitHub")
-                if (!hn && story.meta.isNotEmpty()) add(story.meta)
-                if (story.has(Flags.SECURITY) && story.tag.isNotEmpty()) add(story.tag)
-                add("saved ${savedAgo(item.savedAt, nowSec)}")
-            }.joinToString(" · ")
-            Text(where, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (story.blurb.isNotEmpty()) {
-                Text(
-                    story.blurb,
-                    modifier = Modifier.padding(end = 10.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = meta,
+                modifier = Modifier.padding(end = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${TrendingCore.fmtCompact(story.score)} ${if (hn) "points" else "stars"} when saved",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.primary,
-                )
+                val metric = when {
+                    hn -> "${TrendingCore.fmtCompact(story.score)} pts"
+                    gh -> "${TrendingCore.fmtCompact(story.score)} stars"
+                    story.score > 0 -> "${TrendingCore.fmtCompact(story.score)} views"
+                    else -> ""
+                }
+                if (metric.isNotEmpty()) {
+                    Text(
+                        text = metric,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (read) colors.onSurfaceVariant.copy(alpha = 0.65f) else colors.primary,
+                        maxLines = 1,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 if (hn && story.talk.isNotEmpty() && story.talk != story.url) {
-                    IconButton(onClick = onOpenThread) {
-                        Icon(AppIcons.Comment, contentDescription = "Open discussion", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    IconButton(
+                        onClick = onOpenThread,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Comment,
+                            contentDescription = "Open discussion",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
-                IconButton(onClick = onShare) {
-                    Icon(Icons.Filled.Share, contentDescription = "Share", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Share story",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
-                IconButton(onClick = onRemove) {
-                    Icon(AppIcons.Bookmark, contentDescription = "Remove from saved", tint = colors.primary, modifier = Modifier.size(20.dp))
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Bookmark,
+                        contentDescription = "Remove from saved",
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
