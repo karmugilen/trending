@@ -105,6 +105,13 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     private val _briefing = MutableStateFlow<app.karmugil.trending.logic.Briefing?>(null)
     val briefing: StateFlow<app.karmugil.trending.logic.Briefing?> = _briefing.asStateFlow()
 
+    private val _briefingLoading = MutableStateFlow(false)
+    val briefingLoading: StateFlow<Boolean> = _briefingLoading.asStateFlow()
+
+    @Volatile private var lastBriefingLoadedSec: Long = 0L
+    @Volatile private var lastBriefingKey: RadarClocks? = null
+    private var briefingGeneration: Int = 0
+
     private val radarClocks = object : RadarClockStore {
         override fun read(): RadarClocks {
             val s = settings.value
@@ -169,15 +176,46 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadBriefing(overrideSinceSec: Long? = null) {
+        val gen = ++briefingGeneration
+        val key = radarClocks.read()
+        _briefingLoading.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                _briefing.value = radar.load(overrideSinceSec)
+                val result = radar.load(overrideSinceSec)
+                if (gen == briefingGeneration) {
+                    _briefing.value = result
+                    lastBriefingLoadedSec = System.currentTimeMillis() / 1000L
+                    lastBriefingKey = key
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("TrendingViewModel", "could not build the briefing", e)
+            } finally {
+                if (gen == briefingGeneration) {
+                    _briefingLoading.value = false
+                }
             }
         }
+    }
+
+    /** Load briefing if none is loaded yet, if it is stale, or if Radar inputs changed. */
+    fun ensureBriefingFresh() {
+        val now = System.currentTimeMillis() / 1000L
+        val key = radarClocks.read()
+        val stale = _briefing.value == null ||
+            (now - lastBriefingLoadedSec) >= BRIEFING_STALE_SEC ||
+            lastBriefingKey != key
+        if (stale && !_briefingLoading.value) {
+            loadBriefing()
+        }
+    }
+
+    /** Re-sync ViewModel state after a backup restore updates SettingsStore. */
+    fun onBackupRestored(restored: Settings) {
+        feed.applySeen(restored.seen)
+        feed.ensureVisibleTab(restored)
+        loadBriefing()
     }
 
     fun markBriefingCaughtUp() {
@@ -275,4 +313,8 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreSeen(marks: List<String>) = feed.applySeen(seenMarks.restore(marks))
 
     fun refresh() = feed.refresh()
+
+    private companion object {
+        const val BRIEFING_STALE_SEC = 180L
+    }
 }
