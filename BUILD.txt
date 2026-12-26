@@ -27,3 +27,8 @@ Rebuild needs JDK 17+, Android SDK, Android NDK, and Rust with the aarch64-linux
 4. ./gradlew :app:assembleRelease
    The release APKs are in app/build/outputs/apk/release/ (…-release.apk when signed,
    …-release-unsigned.apk when no release key is configured).
+5. ./fast-build.sh builds one ABI for the connected device and launches it.
+   An emulator gets a debug APK whose Rust library uses the devopt profile
+   (opt-level 3, no LTO). A phone gets a release APK with thin LTO.
+   Pass debug, release, or bundle to override. -Pabi=x86_64 (or arm64-v8a,
+   armeabi-v7a, x86) builds that ABI only. -PallAbis builds every ABI.

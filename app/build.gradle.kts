@@ -24,6 +24,11 @@ fun signingValue(env: String, prop: String, fileKey: String): String? =
         ?: (project.findProperty(prop) as String?)?.takeIf { it.isNotBlank() }
         ?: keystoreProps.getProperty(fileKey)?.takeIf { it.isNotBlank() }
 
+// -Pabi=arm64-v8a|armeabi-v7a|x86_64|x86 builds one native library and one APK.
+// -PallAbis keeps the full set. Release tasks keep the LTO profile; debug uses devopt.
+val requestedAbi = (project.findProperty("abi") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+val allAbis = project.hasProperty("allAbis")
+
 android {
     namespace = "app.karmugil.trending"
     compileSdk = 36
@@ -38,18 +43,23 @@ android {
         versionName = "2.0.0"
     }
 
-    val allAbis = project.hasProperty("allAbis")
-
     splits {
         abi {
             isEnable = true
             reset()
-            if (allAbis) {
-                include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-                isUniversalApk = true
-            } else {
-                include("arm64-v8a")
-                isUniversalApk = false
+            when {
+                requestedAbi != null -> {
+                    include(requestedAbi)
+                    isUniversalApk = false
+                }
+                allAbis -> {
+                    include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+                    isUniversalApk = true
+                }
+                else -> {
+                    include("arm64-v8a")
+                    isUniversalApk = false
+                }
             }
         }
     }
@@ -152,36 +162,41 @@ data class RustTargetConfig(
     val clangPrefix: String,
 )
 
-val allAbis = project.hasProperty("allAbis")
-// Play bundles (bundleRelease) ship arm64, 32-bit arm and x86_64 (Chromebooks/emulators); Play serves each phone only its own.
+// Play bundles ship arm64, 32-bit arm and x86_64. Play serves each phone its own.
 val playBundle = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
-val rustTargets = if (playBundle && !allAbis) {
-    listOf(
-        RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang"),
-        RustTargetConfig("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi26-clang"),
-        RustTargetConfig("x86_64", "x86_64-linux-android", "x86_64-linux-android26-clang"),
-    )
-} else if (allAbis) {
-    listOf(
-        RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang"),
-        RustTargetConfig("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi26-clang"),
-        RustTargetConfig("x86_64", "x86_64-linux-android", "x86_64-linux-android26-clang"),
-        RustTargetConfig("x86", "i686-linux-android", "i686-linux-android26-clang"),
-    )
-} else {
-    listOf(
-        RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang")
-    )
+val releaseNative = gradle.startParameter.taskNames.any { raw ->
+    val name = raw.substringAfterLast(":")
+    name.contains("Release", ignoreCase = true) || name.contains("bundle", ignoreCase = true)
+}
+val nativeProfile = if (releaseNative) "release" else "devopt"
+val rustCatalog = listOf(
+    RustTargetConfig("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android26-clang"),
+    RustTargetConfig("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi26-clang"),
+    RustTargetConfig("x86_64", "x86_64-linux-android", "x86_64-linux-android26-clang"),
+    RustTargetConfig("x86", "i686-linux-android", "i686-linux-android26-clang"),
+)
+val rustTargets = when {
+    requestedAbi != null -> {
+        val match = rustCatalog.filter { it.abi == requestedAbi }
+        require(match.isNotEmpty()) {
+            "Unknown -Pabi=$requestedAbi. Use arm64-v8a, armeabi-v7a, x86_64, or x86."
+        }
+        match
+    }
+    playBundle && !allAbis -> rustCatalog.filter { it.abi != "x86" }
+    allAbis -> rustCatalog
+    else -> rustCatalog.filter { it.abi == "arm64-v8a" }
 }
 
 val copyTasks = rustTargets.map { target ->
     val buildTask = tasks.register<Exec>("buildTrendingRust_${target.abi}") {
         group = "build"
-        description = "Optimized Rust release library for ${target.abi}"
+        description = "Rust $nativeProfile library for ${target.abi}"
         workingDir = rootProject.file("core")
         inputs.dir(rootProject.file("core/src"))
         inputs.file(rootProject.file("core/Cargo.toml"))
-        outputs.file(rootProject.file("core/target/${target.rustTarget}/release/libtrending.so"))
+        rootProject.file("core/Cargo.lock").takeIf { it.isFile }?.let { inputs.file(it) }
+        outputs.file(rootProject.file("core/target/${target.rustTarget}/$nativeProfile/libtrending.so"))
 
         val clang = ndkBin?.resolve(if (osName.contains("win")) "${target.clangPrefix}.cmd" else target.clangPrefix)
         val linker = if (!armHost && clang?.isFile == true) clang else rootProject.file("core/android-link.sh")
@@ -194,12 +209,15 @@ val copyTasks = rustTargets.map { target ->
         environment("CARGO_TARGET_${targetEnv}_AR", androidAr)
         environment("AR_${targetUnder}", androidAr)
         ndkDir?.let { environment("ANDROID_NDK_HOME", it.absolutePath) }
-        commandLine(cargo, "build", "--release", "--target", target.rustTarget)
+        val cargoArgs = mutableListOf(cargo, "build")
+        if (releaseNative) cargoArgs += "--release" else cargoArgs += listOf("--profile", "devopt")
+        cargoArgs += listOf("--target", target.rustTarget)
+        commandLine(cargoArgs)
     }
 
     tasks.register<Copy>("copyTrendingRust_${target.abi}") {
         dependsOn(buildTask)
-        from(rootProject.file("core/target/${target.rustTarget}/release/libtrending.so"))
+        from(rootProject.file("core/target/${target.rustTarget}/$nativeProfile/libtrending.so"))
         into(layout.buildDirectory.dir("rustJniLibs/${target.abi}"))
     }
 }

@@ -22,3 +22,11 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 overflow-checks = false
+
+# Debug installs. Same opt-level as release, without thin LTO or a single
+# codegen unit, so a native rebuild stays fast and the feed math stays tight.
+[profile.devopt]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

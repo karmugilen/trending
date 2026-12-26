@@ -153,6 +153,75 @@ class SnapshotStore private constructor(context: Context) :
         }
     }
 
+    /** Samples for [id] with t >= [sinceSec], oldest first. */
+    fun samplesFor(id: String, sinceSec: Long = 0L): List<Sample> {
+        val out = ArrayList<Sample>()
+        readableDatabase.rawQuery(
+            "SELECT id, t, score, extra FROM $TABLE WHERE id = ? AND t >= ? ORDER BY t ASC",
+            arrayOf(id, sinceSec.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    Sample(
+                        id = c.getString(0),
+                        t = c.getLong(1),
+                        score = c.getDouble(2),
+                        extra = c.getDouble(3),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * Samples for many ids with t >= [sinceSec], grouped by id, each list oldest first.
+     * Queries in chunks: Android SQLite rejects a single statement with more than 999 bound args,
+     * which used to throw while a long feed was on screen.
+     */
+    fun samplesForIds(ids: Collection<String>, sinceSec: Long = 0L): Map<String, List<Sample>> {
+        if (ids.isEmpty()) return emptyMap()
+        val distinct = ids.distinct()
+        val byId = LinkedHashMap<String, MutableList<Sample>>()
+        val chunk = 400
+        var start = 0
+        while (start < distinct.size) {
+            val end = minOf(start + chunk, distinct.size)
+            queryIdChunk(distinct.subList(start, end), sinceSec, byId)
+            start = end
+        }
+        return byId
+    }
+
+    private fun queryIdChunk(
+        ids: List<String>,
+        sinceSec: Long,
+        into: MutableMap<String, MutableList<Sample>>,
+    ) {
+        if (ids.isEmpty()) return
+        val placeholders = ids.joinToString(",") { "?" }
+        val args = Array(ids.size + 1) { i ->
+            if (i < ids.size) ids[i] else sinceSec.toString()
+        }
+        readableDatabase.rawQuery(
+            "SELECT id, t, score, extra FROM $TABLE WHERE id IN ($placeholders) AND t >= ? ORDER BY id ASC, t ASC",
+            args,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0) ?: continue
+                val list = into.getOrPut(id) { ArrayList() }
+                list.add(
+                    Sample(
+                        id = id,
+                        t = c.getLong(1),
+                        score = c.getDouble(2),
+                        extra = c.getDouble(3),
+                    ),
+                )
+            }
+        }
+    }
+
     private fun insert(db: SQLiteDatabase, s: Sample) {
         val values = ContentValues().apply {
             put("id", s.id)

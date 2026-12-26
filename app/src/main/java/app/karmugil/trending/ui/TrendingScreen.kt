@@ -69,6 +69,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -122,6 +124,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -150,6 +153,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -170,6 +174,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.karmugil.trending.TrendingUi
 import app.karmugil.trending.core.TrendingCore
+import app.karmugil.trending.data.SnapshotStore
 import app.karmugil.trending.logic.ChartMethod
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.Feed
@@ -181,12 +186,15 @@ import app.karmugil.trending.logic.growthSeries
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.Mode
+import app.karmugil.trending.logic.MoverSeries
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.TimedScore
 import app.karmugil.trending.logic.Topic
+import app.karmugil.trending.logic.buildMoversOverTime
 import app.karmugil.trending.logic.interestKeywordFor
 import app.karmugil.trending.logic.interestsContain
 import kotlin.math.PI
@@ -194,7 +202,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Everything the feed screen can ask for. */
 class TrendingActions(
@@ -264,6 +275,7 @@ fun TrendingScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var showTopics by rememberSaveable { mutableStateOf(false) }
     var sheetFor by remember { mutableStateOf<Story?>(null) }
+    var focusStoryId by remember { mutableStateOf<String?>(null) }
     val seen = remember(ui.seen) { ui.seen.toHashSet() }
 
     val closeSearch = {
@@ -301,6 +313,21 @@ fun TrendingScreen(
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         sheetFor = story
     }
+    // Absolute (#) matches the post card GrowthSpark cumulative curve by default.
+    var moversDeltaMode by rememberSaveable { mutableStateOf(false) }
+    val jumpToMover: (MoverSeries) -> Unit = { mover ->
+        buzz()
+        focusStoryId = mover.id
+        scope.launch {
+            delay(2200)
+            if (focusStoryId == mover.id) focusStoryId = null
+        }
+    }
+
+    // Clear highlight when the feed identity changes.
+    LaunchedEffect(ui.feedId, ui.mode, ui.hours) {
+        focusStoryId = null
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
         val wide = maxWidth >= 700.dp
@@ -320,6 +347,10 @@ fun TrendingScreen(
             onToggleSaved = toggleSaved,
             buzz = buzz,
             actions = actions,
+            focusStoryId = focusStoryId,
+            onJumpToMover = jumpToMover,
+            moversDeltaMode = moversDeltaMode,
+            onMoversDeltaMode = { moversDeltaMode = it },
         )
         val header = HeaderContent(
             ui = ui,
@@ -423,6 +454,11 @@ private class ListContent(
     val onToggleSaved: (Story) -> Unit,
     val buzz: () -> Unit,
     val actions: TrendingActions,
+    /** Story id highlighted from the top-movers chart; null when idle. */
+    val focusStoryId: String? = null,
+    val onJumpToMover: (MoverSeries) -> Unit = {},
+    val moversDeltaMode: Boolean = true,
+    val onMoversDeltaMode: (Boolean) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -1235,6 +1271,73 @@ private fun SpikesWordsEmpty(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Top movers score-over-time overview. Uses SnapshotStore when samples exist;
+ * otherwise falls back to spark synthesis inside [buildMoversOverTime].
+ */
+@Composable
+private fun MoversOverTimeSection(
+    stories: List<Story>,
+    mode: Mode,
+    nowSec: Long,
+    hours: Int,
+    deltaMode: Boolean,
+    onDeltaModeChange: (Boolean) -> Unit,
+    allowEstimate: Boolean,
+    selectedId: String?,
+    onSelect: (MoverSeries) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val windowSec = when {
+        hours in 1..168 -> hours * 3600L
+        else -> 24L * 3600L
+    }
+    // Snapshot reads used to run on the UI thread inside composition. A locked
+    // or large database then froze or killed the app while a refresh was writing.
+    val samplesById by produceState(
+        initialValue = emptyMap<String, List<TimedScore>>(),
+        stories,
+        nowSec / 60,
+        windowSec,
+    ) {
+        val since = nowSec - windowSec
+        val ids = stories.map { it.id }
+        value = withContext(Dispatchers.IO) {
+            try {
+                SnapshotStore.get(context).samplesForIds(ids, since).mapValues { (_, samples) ->
+                    samples.map { TimedScore(it.t, it.score) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+    }
+    val chart = remember(stories, samplesById, nowSec / 60, windowSec, deltaMode, allowEstimate, mode) {
+        buildMoversOverTime(
+            stories = stories,
+            samplesById = samplesById,
+            nowSec = nowSec,
+            windowSec = windowSec,
+            plotLimit = 5,
+            deltaMode = deltaMode,
+            allowEstimate = allowEstimate,
+            mode = mode,
+        )
+    }
+    if (chart.series.isEmpty()) return
+    MoversChart(
+        chart = chart,
+        selectedId = selectedId,
+        onSelect = onSelect,
+        deltaMode = deltaMode,
+        onDeltaModeChange = onDeltaModeChange,
+        modifier = modifier,
+    )
+}
+
 private fun LazyListScope.storyList(list: ListContent, pad: Modifier) {
     val ui = list.ui
     val feed = ui.feed
@@ -1262,8 +1365,26 @@ private fun LazyListScope.storyList(list: ListContent, pad: Modifier) {
             EmptyState(ui, onClearSearch = list.onClearSearch, onClearNarrowing = list.actions.onClearNarrowing, modifier = pad)
         }
         else -> {
+            if (list.chartStyle != ChartStyle.OFF) {
+                item(key = "movers") {
+                    MoversOverTimeSection(
+                        stories = feed.shown,
+                        mode = ui.mode,
+                        nowSec = ui.nowSec,
+                        hours = ui.hours,
+                        deltaMode = list.moversDeltaMode,
+                        onDeltaModeChange = list.onMoversDeltaMode,
+                        allowEstimate = list.chartMethod.allowEstimate,
+                        selectedId = list.focusStoryId,
+                        onSelect = list.onJumpToMover,
+                        modifier = pad.padding(bottom = 12.dp),
+                    )
+                }
+            }
+            // Duplicate story ids crash LazyColumn ("Key was already used").
+            val rows = feed.shown.distinctBy { it.id }
             itemsIndexed(
-                items = feed.shown,
+                items = rows,
                 key = { _, story -> story.id },
                 contentType = { _, _ -> "story" },
             ) { index, story ->
@@ -1275,6 +1396,7 @@ private fun LazyListScope.storyList(list: ListContent, pad: Modifier) {
                     chartMethod = list.chartMethod,
                     read = story.id in list.seen,
                     saved = story.id in list.saved,
+                    highlight = story.id == list.focusStoryId,
                     onOpen = list.onOpen,
                     onLongPress = { list.onLongPress(story) },
                     onToggleSaved = { list.onToggleSaved(story) },
@@ -1385,12 +1507,17 @@ private fun StoryCard(
     chartMethod: ChartMethod,
     read: Boolean,
     saved: Boolean,
+    highlight: Boolean = false,
     onOpen: (String, String) -> Unit,
     onLongPress: () -> Unit,
     onToggleSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlight) {
+        if (highlight) bringIntoView.bringIntoView()
+    }
     val hn = when {
         ui.spikes -> !story.id.startsWith("gh:")
         else -> ui.source == Source.HN
@@ -1465,23 +1592,26 @@ private fun StoryCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             },
         shape = shape,
         color = when {
+            highlight -> colors.primaryContainer.copy(alpha = 0.42f)
             isPressed -> colors.surfaceContainerHigh
             read -> colors.surfaceContainerLow
             isCritical -> colors.errorContainer.copy(alpha = 0.14f)
             else -> colors.surfaceContainer
         },
         border = when {
+            highlight -> BorderStroke(2.dp, colors.primary.copy(alpha = 0.75f))
             isPressed -> BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f))
             isCritical -> BorderStroke(1.dp, colors.error.copy(alpha = 0.35f))
             else -> null
         },
-        tonalElevation = if (isPressed) 4.dp else if (read) 0.dp else if (isCritical) 2.dp else 1.dp,
+        tonalElevation = if (highlight) 3.dp else if (isPressed) 4.dp else if (read) 0.dp else if (isCritical) 2.dp else 1.dp,
     ) {
         Row(
             Modifier
@@ -1822,14 +1952,25 @@ internal fun GrowthSparkChart(
                 val padBottom = 4.dp.toPx()
                 val chartW = (size.width - padX * 2f).coerceAtLeast(1f)
                 val chartH = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                val maxCum = (cumulative.maxOrNull() ?: 1f).coerceAtLeast(1f)
-                val maxRate = (rates.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                // NaN scores used to reach Canvas and crash the process
+                // (Float.coerceAtLeast does not replace NaN).
+                fun finiteAtLeast(v: Float, floor: Float): Float {
+                    val safe = if (v.isFinite()) v else floor
+                    return if (safe < floor) floor else safe
+                }
+                val maxCum = finiteAtLeast(cumulative.maxOrNull() ?: 1f, 1f)
+                val maxRate = finiteAtLeast(rates.maxOrNull() ?: 1f, 1f)
                 val gap = (chartW / n) * 0.22f
                 val barW = ((chartW / n) - gap).coerceAtLeast(1.8.dp.toPx())
                 val stepX = chartW / (n - 1).coerceAtLeast(1)
 
-                fun yCum(v: Float): Float = padTop + chartH * (1f - v / maxCum)
-                fun yRate(v: Float): Float = padTop + chartH * (1f - v / maxRate)
+                fun yOf(v: Float, max: Float): Float {
+                    val frac = (if (v.isFinite()) v else 0f) / max
+                    val clamped = if (frac.isFinite()) frac.coerceIn(0f, 1f) else 0f
+                    return padTop + chartH * (1f - clamped)
+                }
+                fun yCum(v: Float): Float = yOf(v, maxCum)
+                fun yRate(v: Float): Float = yOf(v, maxRate)
 
                 for (frac in listOf(0.25f, 0.5f, 0.75f)) {
                     val y = padTop + chartH * (1f - frac)
@@ -1843,8 +1984,10 @@ internal fun GrowthSparkChart(
 
                 // Rate bars — spikes get a hotter fill
                 if (style == ChartStyle.BARS) rates.forEachIndexed { i, rate ->
+                    if (!rate.isFinite()) return@forEachIndexed
                     val xCenter = padX + i * stepX
                     val top = yRate(rate)
+                    if (!xCenter.isFinite() || !top.isFinite()) return@forEachIndexed
                     val barH = (size.height - padBottom - top).coerceAtLeast(1.dp.toPx())
                     val left = xCenter - barW / 2f
                     val isSpike = spikes.getOrElse(i) { false }

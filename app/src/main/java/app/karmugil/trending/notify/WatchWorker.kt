@@ -8,6 +8,7 @@ import app.karmugil.trending.core.GhQuery
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.FeedCache
 import app.karmugil.trending.data.FeedClient
+import app.karmugil.trending.data.HttpStatusException
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.Source
@@ -33,8 +34,10 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val slots = mutableListOf<String>()
         var attempts = 0
         var ioFailures = 0
+        var githubPaused = false
 
         suspend fun fetch(slot: String, source: Source, origin: Long, url: () -> String) {
+            if (source == Source.GH && githubPaused) return
             attempts++
             try {
                 val body = FeedClient.shared.fetch(url())
@@ -43,7 +46,12 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is IOException) ioFailures++
+                val limited = source == Source.GH && e is HttpStatusException && (e.code == 403 || e.code == 429)
+                if (limited) {
+                    githubPaused = true
+                } else if (e is IOException) {
+                    ioFailures++
+                }
                 Log.w("WatchWorker", "could not fetch $slot", e)
             }
         }

@@ -72,7 +72,7 @@ fun LazyListScope.worldFeedList(
                         modifier = pad.padding(top = 16.dp, bottom = 8.dp),
                     )
                 }
-                itemsIndexed(feed.news, key = { _, n -> n.id }) { _, item ->
+                itemsIndexed(feed.news.distinctBy { it.id }, key = { _, n -> n.id }) { _, item ->
                     WorldNewsCard(
                         item = item,
                         saved = item.id in saved,
@@ -90,7 +90,7 @@ fun LazyListScope.worldFeedList(
                         modifier = pad.padding(top = 8.dp, bottom = 8.dp),
                     )
                 }
-                itemsIndexed(feed.mostRead, key = { _, a -> a.id }) { index, item ->
+                itemsIndexed(feed.mostRead.distinctBy { it.id }, key = { _, a -> a.id }) { index, item ->
                     WorldMostReadCard(
                         item = item,
                         rank = index + 1,

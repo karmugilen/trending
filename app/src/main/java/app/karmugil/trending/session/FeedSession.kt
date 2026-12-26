@@ -597,8 +597,9 @@ class FeedSession(
                     if (cur.spikes || Slots.key(cur.source, cur.hours, cur.ghOfficial) == slot) render()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    // Background fill failing is fine.
+                } catch (e: Exception) {
+                    // A Search 403 means the minute is spent. More GitHub calls only extend it.
+                    if (source == Source.GH && e is HttpStatusException && (e.code == 403 || e.code == 429)) break
                 }
                 delay(PREFETCH_GAP_MS)
             }
@@ -726,8 +727,14 @@ class FeedSession(
     }
 
     private fun troubleFor(source: Source, e: Exception): String {
-        val base = TrendingCore.troubleMessage(source, (e as? HttpStatusException)?.code)
-        val wait = (e as? HttpStatusException)?.retryAfterSec
+        val status = e as? HttpStatusException
+        val base = TrendingCore.troubleMessage(source, status?.code)
+        val wait = status?.retryAfterSec
+        val limited = status?.code == 403 || status?.code == 429
+        if (wait != null && wait in 1..3600 && limited && "in a minute" in base) {
+            val whenText = if (wait < 90) "$wait seconds" else "${(wait + 59) / 60} minutes"
+            return base.replace("in a minute", "in $whenText")
+        }
         return if (wait != null && wait in 1..3600 && "Try again" !in base) "$base Try again in ${wait}s." else base
     }
 
