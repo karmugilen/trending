@@ -13,6 +13,7 @@ import app.karmugil.trending.data.Settings
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.TrendshiftFeedClient
 import app.karmugil.trending.data.TrendshiftPeriod
+import app.karmugil.trending.data.WorldFeed
 import app.karmugil.trending.data.WorldFeedClient
 import app.karmugil.trending.logic.BucketWindow
 import app.karmugil.trending.logic.Feed
@@ -28,6 +29,8 @@ import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.Topic
+import app.karmugil.trending.logic.filterFeed
+import app.karmugil.trending.logic.filterWorldFeed
 import app.karmugil.trending.logic.normalizeHours
 import app.karmugil.trending.notify.AlertCenter
 import kotlinx.coroutines.CancellationException
@@ -43,6 +46,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Feed session — depth for download, cache, prefetch, tab memory, and render
@@ -68,17 +72,31 @@ class FeedSession(
     private var tickJob: Job? = null
     private var prefetchJob: Job? = null
     private val threads = HashMap<String, Pair<Long, List<Story>>>()
+    @Volatile private var rawWorldFeed: WorldFeed? = null
+    private val rawTrendshiftFeeds = ConcurrentHashMap<Int, Feed>()
 
     /** Last Spikes Words order (lowercase), used to show rank up/down between refreshes. */
     private var lastSpikesWordOrder: List<String> = emptyList()
 
+    private data class RenderInputs(
+        val hideSpam: Boolean,
+        val interests: List<String>,
+        val sensitivity: Int,
+        val muted: List<String>,
+    )
+
     fun bootstrap() {
         scope.launch {
             settings.flow
-                .map { Triple(it.hideSpam, it.interests, it.sensitivity) }
+                .map { RenderInputs(it.hideSpam, it.interests, it.sensitivity, it.muted) }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect { render() }
+                .collect {
+                    render()
+                    if (ui.value.feedId.refresh == FeedRefresh.WORLD || ui.value.feedId.refresh == FeedRefresh.TRENDSHIFT) {
+                        onRequestBriefing()
+                    }
+                }
         }
         scope.launch {
             settings.flow
@@ -118,14 +136,19 @@ class FeedSession(
     fun restoreWorldCache() {
         val raw = cache.loadRaw(Slots.WORLD) ?: return
         val feed = WorldFeedClient.parseCached(raw) ?: return
-        ui.value = ui.value.copy(worldFeed = feed)
+        rawWorldFeed = feed
+        ui.value = ui.value.copy(worldFeed = filterWorldFeed(feed, settings.value.muted))
     }
 
     fun restoreTrendshiftCache(hours: Int = ui.value.hours) {
         val periodHours = TrendshiftPeriod.normalizeHours(hours)
         val raw = cache.loadRaw(TrendshiftFeedClient.cacheSlot(periodHours)) ?: return
         val feed = TrendshiftFeedClient.parseCached(raw, periodHours) ?: return
-        ui.value = ui.value.copy(feed = feed, hours = periodHours)
+        rawTrendshiftFeeds[periodHours] = feed
+        if (ui.value.feedId.isTrendshift) {
+            val filtered = filterFeed(feed, settings.value.muted, limit = feed.shown.size.coerceAtLeast(1))
+            ui.value = ui.value.copy(feed = filtered, hours = periodHours)
+        }
     }
 
     fun onStart() {
@@ -372,21 +395,26 @@ class FeedSession(
         val cur = ui.value
         val now = nowSec()
         val s = settings.value
+        val muted = s.muted
+        val seenSet = if (muted.isEmpty()) emptySet() else cur.seen.toHashSet()
+        // When muting is active, ask core up to its cap so post-filtering still fills pages
+        // and "Show more" counts reflect unmuted rows.
+        val coreLimit = if (muted.isEmpty()) cur.limit else maxOf(cur.limit, CORE_MAX_SHOWN)
         val options = FeedOptions(
             hideSpam = s.hideSpam,
             interests = s.interests,
             sensitivity = s.sensitivity,
             query = cur.query,
-            limit = cur.limit,
+            limit = coreLimit,
             topic = cur.topic,
             lang = cur.lang,
             only = cur.filter.flags,
             seen = cur.seen,
             unreadOnly = cur.filter == Filter.UNREAD,
         )
-        val feed = when (cur.feedId.refresh) {
+        val rawFeed = when (cur.feedId.refresh) {
             FeedRefresh.WORLD -> null
-            FeedRefresh.TRENDSHIFT -> cur.feed
+            FeedRefresh.TRENDSHIFT -> rawTrendshiftFeeds[TrendshiftPeriod.normalizeHours(cur.hours)] ?: cur.feed
             FeedRefresh.SPIKES -> spikesFeed(cur, now, options)
             FeedRefresh.SLOT -> TrendingCore.feed(
                 Slots.key(cur.source, cur.hours, cur.ghOfficial),
@@ -396,6 +424,16 @@ class FeedSession(
                 options,
             ) ?: previewFor(cur, now, options)
         }
+        val feed = rawFeed?.let {
+            val pageLimit = if (cur.feedId.refresh == FeedRefresh.TRENDSHIFT) {
+                it.shown.size.coerceAtLeast(1)
+            } else {
+                cur.limit
+            }
+            filterFeed(it, muted, pageLimit, seenSet)
+        }
+        val worldFeed = rawWorldFeed?.let { filterWorldFeed(it, muted) }
+            ?: cur.worldFeed?.let { filterWorldFeed(it, muted) }
         val wordTrends = if (cur.feedId.isSpikes) {
             rankSpikesWords(feed?.topics.orEmpty())
         } else {
@@ -409,6 +447,7 @@ class FeedSession(
             trouble = trouble,
             olderLoading = older,
             feed = feed,
+            worldFeed = worldFeed,
             spikesWordTrends = wordTrends,
         )
         if (cur.feedId.refresh != FeedRefresh.WORLD && cur.feedId.refresh != FeedRefresh.TRENDSHIFT) {
@@ -463,7 +502,7 @@ class FeedSession(
         val hours = TrendshiftPeriod.normalizeHours(ui.value.hours)
         val slot = TrendshiftFeedClient.cacheSlot(hours)
         if (!force && loadJob?.isActive == true && loadingSlot == slot) return
-        val cached = ui.value.feed
+        val cached = rawTrendshiftFeeds[hours] ?: ui.value.feed
         val period = TrendshiftPeriod.fromHours(hours)
         if (!force &&
             ui.value.feedId.isTrendshift &&
@@ -488,7 +527,8 @@ class FeedSession(
                     cache.saveRaw(slot, TrendshiftFeedClient.wrapForCache(raw, now, hours))
                 }
                 if (gen != generation) return@launch
-                ui.value = ui.value.copy(feed = feed, hours = hours)
+                rawTrendshiftFeeds[hours] = feed
+                ui.value = ui.value.copy(hours = hours)
                 render(loading = false, trouble = null, older = false)
             } catch (e: CancellationException) {
                 throw e
@@ -505,7 +545,7 @@ class FeedSession(
 
     private fun refreshWorld(force: Boolean) {
         if (!force && loadJob?.isActive == true && loadingSlot == Slots.WORLD) return
-        val cached = ui.value.worldFeed
+        val cached = rawWorldFeed ?: ui.value.worldFeed
         if (!force && cached != null && nowSec() - cached.fetched <= FRESH_SEC) {
             render(loading = false, trouble = null, older = false)
             return
@@ -524,7 +564,7 @@ class FeedSession(
                     cache.saveRaw(Slots.WORLD, WorldFeedClient.wrapForCache(raw, now))
                 }
                 if (gen != generation) return@launch
-                ui.value = ui.value.copy(worldFeed = feed)
+                rawWorldFeed = feed
                 render(loading = false, trouble = null, older = false)
             } catch (e: CancellationException) {
                 throw e
@@ -806,6 +846,8 @@ class FeedSession(
         const val HN_PAGE = 1000
         const val HN_MAX_EXTRA_PAGES = 3
         const val PAGE = 30
+        /** Mirrors SHOWN_MAX in core/src/lib.rs. */
+        const val CORE_MAX_SHOWN = 300
         const val THREADS_TTL_SEC = 10 * 60L
 
         /**

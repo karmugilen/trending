@@ -165,4 +165,48 @@ class RadarSessionTest {
         session.recordFeedVisit()
         assertEquals(42L, clocks.state.lastFeedVisitSec)
     }
+
+    @Test
+    fun loadAndOfferOnLaunchFilterMutedStories() = runBlocking {
+        val aiStory = story("hn:ai").copy(title = "AI agent launch", domain = "hype.io")
+        val rustStory = story("hn:rust").copy(title = "Rust 1.90", domain = "rust-lang.org")
+        val raw = Briefing(
+            periodStart = 100L,
+            periodEnd = 200L,
+            readTimeMins = 2,
+            brokeOut = listOf(aiStory, rustStory),
+            affectsYou = listOf(aiStory),
+            crossSource = emptyList(),
+            forYou = listOf(aiStory),
+            caughtUpCount = 0,
+        )
+        val clocks = FakeClocks(
+            RadarClocks(
+                onboarded = true,
+                lastFeedVisitSec = 150L,
+                lastBriefingSeenSec = 100L,
+                stackDependencies = emptyList(),
+                interests = emptyList(),
+                sensitivity = 1,
+                ghOfficial = false,
+                muted = listOf("ai"),
+            ),
+        )
+        val session = RadarSession(
+            gateway = BriefingGateway { _, _, _, _, _, _, _ -> raw },
+            clocks = clocks,
+            nowSec = { 500L },
+        )
+
+        val loaded = session.load()
+        assertEquals(listOf(rustStory), loaded.brokeOut)
+        assertTrue(loaded.affectsYou.isEmpty())
+        assertTrue(loaded.forYou.isEmpty())
+
+        // If every briefing story is muted, Radar does not pop open on launch.
+        clocks.state = clocks.state.copy(muted = listOf("ai", "rust-lang.org"))
+        val (filtered, open) = session.offerOnLaunch()
+        assertFalse(open)
+        assertTrue(filtered!!.brokeOut.isEmpty())
+    }
 }

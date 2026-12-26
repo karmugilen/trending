@@ -19,6 +19,8 @@ import app.karmugil.trending.logic.SpikesSource
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.SpikesWordTrend
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.addMute
+import app.karmugil.trending.logic.removeMute
 import app.karmugil.trending.notify.AlertCenter
 import app.karmugil.trending.session.BriefingGateway
 import app.karmugil.trending.session.DefaultInterestEdits
@@ -114,6 +116,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
                 interests = s.interests,
                 sensitivity = s.sensitivity,
                 ghOfficial = s.ghOfficial,
+                muted = s.muted,
             )
         }
 
@@ -213,6 +216,14 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeInterestKeyword(word: String) {
         settings.update { it.copy(interests = interestEdits.remove(it.interests, word)) }
+    }
+
+    fun mute(entry: String) {
+        settings.update { it.copy(muted = addMute(it.muted, entry)) }
+    }
+
+    fun unmute(entry: String) {
+        settings.update { it.copy(muted = removeMute(it.muted, entry)) }
     }
 
     fun onStart() = feed.onStart()

@@ -5,6 +5,7 @@ import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.briefingItemCount
 import app.karmugil.trending.logic.briefingSinceSec
+import app.karmugil.trending.logic.filterBriefing
 import app.karmugil.trending.logic.shouldOpenRadarOnLaunch
 
 /**
@@ -25,6 +26,7 @@ data class RadarClocks(
     val interests: List<String>,
     val sensitivity: Int,
     val ghOfficial: Boolean,
+    val muted: List<String> = emptyList(),
 )
 
 /** Builds a briefing from slots + interests (Rust core in production). */
@@ -69,7 +71,7 @@ class RadarSession(
         val since = overrideSinceSec ?: s.lastBriefingSeenSec
         val hnSlot = Slots.key(Source.HN, 24)
         val ghSlot = Slots.key(Source.GH, 24, s.ghOfficial)
-        return gateway.load(
+        val raw = gateway.load(
             sinceSec = since,
             nowSec = now,
             hnSlot = hnSlot,
@@ -78,6 +80,7 @@ class RadarSession(
             interests = s.interests,
             sensitivity = s.sensitivity,
         )
+        return filterBriefing(raw, s.muted)
     }
 
     /**
@@ -108,7 +111,7 @@ class RadarSession(
         val hnSlot = Slots.key(Source.HN, 24)
         val ghSlot = Slots.key(Source.GH, 24, s.ghOfficial)
         return try {
-            val result = gateway.load(
+            val raw = gateway.load(
                 sinceSec = since,
                 nowSec = now,
                 hnSlot = hnSlot,
@@ -117,6 +120,7 @@ class RadarSession(
                 interests = s.interests,
                 sensitivity = s.sensitivity,
             )
+            val result = filterBriefing(raw, s.muted)
             val open = shouldOpenRadarOnLaunch(
                 onboarded = s.onboarded,
                 lastFeedVisitSec = s.lastFeedVisitSec,

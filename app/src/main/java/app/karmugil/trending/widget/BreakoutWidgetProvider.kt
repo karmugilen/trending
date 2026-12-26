@@ -16,6 +16,7 @@ import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.FeedCache
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.logic.Slots
+import app.karmugil.trending.logic.isMuted
 
 /**
  * Home-screen widget listing the hottest breakout / rising posts from cached feeds.
@@ -90,7 +91,10 @@ class BreakoutWidgetProvider : AppWidgetProvider() {
                 )
                 val inputs = Slots.WIDGET_BREAKOUTS.map { SpikesInput(it.slots, it.hours) }
 
-                TrendingCore.breakouts(inputs, now, options, max = 3)
+                val fetchMax = if (settings.muted.isEmpty()) 3 else 20
+                TrendingCore.breakouts(inputs, now, options, max = fetchMax)
+                    .filterNot { isMuted(it, settings.muted) }
+                    .take(3)
                     .map { story ->
                         val tag = when {
                             story.id.startsWith("gh:trending:") -> "Trending"

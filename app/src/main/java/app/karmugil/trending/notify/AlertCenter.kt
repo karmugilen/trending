@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.SettingsStore
+import app.karmugil.trending.logic.isMuted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -47,7 +48,9 @@ class AlertCenter private constructor(context: Context) {
                     temp.delete()
                 }
             }
-            Notifier.post(context, result.alerts, result.suppressed)
+            val visibleAlerts = result.alerts.filterNot { isMuted(it, settings.muted) }
+            if (visibleAlerts.isEmpty()) return@withLock 0
+            Notifier.post(context, visibleAlerts, result.suppressed)
         }
     } catch (e: CancellationException) {
         throw e
