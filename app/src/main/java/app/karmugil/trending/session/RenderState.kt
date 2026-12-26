@@ -146,3 +146,80 @@ fun applyStatusFlags(
     }
     return next
 }
+
+/**
+ * Explicit loading / trouble / older that must survive a discarded render
+ * sequence. Null / [TroublePatch.Keep] means "no pending value for this field".
+ */
+data class PendingStatus(
+    val loading: Boolean? = null,
+    val trouble: TroublePatch = TroublePatch.Keep,
+    val older: Boolean? = null,
+) {
+    fun isIdle(): Boolean =
+        loading == null && trouble == TroublePatch.Keep && older == null
+}
+
+/** Call-site flags merged with [PendingStatus], plus the gate version observed. */
+data class ResolvedStatus(
+    val loading: Boolean?,
+    val trouble: TroublePatch,
+    val older: Boolean?,
+    val version: Int,
+)
+
+/**
+ * Guards unapplied explicit status across racing [FeedSession.render] /
+ * [FeedSession] renderNow sequences.
+ *
+ * [submit] records the latest explicit triple. [resolve] lets a newer bare
+ * render pick it up. [clearIfVersion] drops it only after that version has been
+ * applied, or leaves it when a newer [submit] has already replaced it.
+ */
+class PendingStatusGate {
+    private val lock = Any()
+    private var pending = PendingStatus()
+    private var version = 0
+
+    /** Replace pending with an explicit renderNow status; returns the new version. */
+    fun submit(loading: Boolean, trouble: String?, older: Boolean): Int = synchronized(lock) {
+        pending = PendingStatus(
+            loading = loading,
+            trouble = TroublePatch.Set(trouble),
+            older = older,
+        )
+        version += 1
+        version
+    }
+
+    /**
+     * Merge call-site flags with pending. Non-null loading/older and
+     * [TroublePatch.Set] from the call site win; otherwise pending fills in.
+     */
+    fun resolve(
+        loading: Boolean?,
+        trouble: TroublePatch,
+        older: Boolean?,
+    ): ResolvedStatus = synchronized(lock) {
+        ResolvedStatus(
+            loading = loading ?: pending.loading,
+            trouble = when (trouble) {
+                is TroublePatch.Set -> trouble
+                TroublePatch.Keep -> pending.trouble
+            },
+            older = older ?: pending.older,
+            version = version,
+        )
+    }
+
+    /** Clear pending only when it still matches [appliedVersion]. */
+    fun clearIfVersion(appliedVersion: Int) = synchronized(lock) {
+        if (version == appliedVersion) {
+            pending = PendingStatus()
+        }
+    }
+
+    fun peek(): PendingStatus = synchronized(lock) { pending }
+
+    fun peekVersion(): Int = synchronized(lock) { version }
+}

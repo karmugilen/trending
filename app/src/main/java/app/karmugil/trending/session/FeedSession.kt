@@ -90,6 +90,7 @@ class FeedSession(
     private var renderJob: Job? = null
     private val renderSeq = AtomicInteger(0)
     private val renderMutex = Mutex()
+    private val pendingStatus = PendingStatusGate()
     private val threads = object : LinkedHashMap<String, Pair<Long, List<Story>>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<Story>>>?): Boolean =
             size > THREADS_MAX
@@ -497,8 +498,8 @@ class FeedSession(
 
     /**
      * Schedule a ranked/merged snapshot on [Dispatchers.Default].
-     * Keeps the latest loading / trouble / olderLoading at apply time so a
-     * user tap cannot revive a spinner that [renderNow] already cleared.
+     * Picks up any unapplied explicit status from [pendingStatus] so a user tap
+     * after a discarded renderNow(loading=false) still clears the spinner.
      */
     fun render() {
         val seq = renderSeq.incrementAndGet()
@@ -514,7 +515,7 @@ class FeedSession(
         }
     }
 
-    /** Rank only; leave status flags alone (prefetch / quiet refresh). */
+    /** Rank only; leave status flags alone unless [pendingStatus] still holds some. */
     private suspend fun renderNow() {
         val seq = renderSeq.incrementAndGet()
         withContext(Dispatchers.Default) {
@@ -531,11 +532,13 @@ class FeedSession(
      * Raise loading / older immediately so the spinner appears at once, then rank.
      * Clearing loading (false) is applied only with the ranked result so a first-load
      * empty or error frame cannot flash between the status clear and the first list.
-     * Explicit status still wins over a concurrent bare [render] via keep-null flags.
+     * Explicit status is also stored in [pendingStatus] so a newer bare [render]
+     * still applies it when this sequence is discarded.
      */
     private suspend fun renderNow(loading: Boolean, trouble: String?, older: Boolean) {
         val seq = renderSeq.incrementAndGet()
         val patch = TroublePatch.Set(trouble)
+        pendingStatus.submit(loading, trouble, older)
         if (loading || older) {
             ui.update {
                 applyStatusFlags(
@@ -564,10 +567,17 @@ class FeedSession(
     ) {
         renderMutex.withLock {
             while (seq == renderSeq.get()) {
+                val resolved = pendingStatus.resolve(loading, trouble, older)
                 val cur = ui.value
                 val s = settings.value
                 val inputs = captureRankInputs(cur, s)
-                val derived = buildDerived(cur, s, loading, trouble, older)
+                val derived = buildDerived(
+                    cur,
+                    s,
+                    resolved.loading,
+                    resolved.trouble,
+                    resolved.older,
+                )
                 var discarded = false
                 ui.update { latest ->
                     if (seq != renderSeq.get()) {
@@ -580,7 +590,10 @@ class FeedSession(
                         applyRankDerived(latest, derived)
                     }
                 }
-                if (!discarded) return
+                if (!discarded) {
+                    pendingStatus.clearIfVersion(resolved.version)
+                    return
+                }
                 // Inputs moved under us — rank again against the latest state.
             }
         }

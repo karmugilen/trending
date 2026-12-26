@@ -164,4 +164,102 @@ class RenderStateTest {
         val kept = applyRankDerived(withMsg, derived(trouble = TroublePatch.Keep))
         assertEquals("new", kept.trouble)
     }
+
+    /**
+     * Regression for 77d9c29: renderNow(loading=false) seq is discarded when a
+     * user tap starts bare render() before apply. Pending explicit clear must
+     * still be merged into the newer bare resolve and clear the spinner.
+     */
+    @Test
+    fun discardedClearIsPickedUpByNewerBareRender() {
+        val gate = PendingStatusGate()
+        var state = ui(loading = true)
+
+        // 1. Download ends: explicit clear is submitted (deferred UI write).
+        val clearVersion = gate.submit(loading = false, trouble = null, older = false)
+        val seq5 = gate.resolve(
+            loading = false,
+            trouble = TroublePatch.Set(null),
+            older = false,
+        )
+        assertEquals(clearVersion, seq5.version)
+        assertEquals(false, seq5.loading)
+
+        // 2. Seq 5 discarded before apply — do not clear pending.
+        assertFalse(gate.peek().isIdle())
+
+        // 3. User tap: bare render() with keep-null picks up pending clear.
+        val seq6 = gate.resolve(
+            loading = null,
+            trouble = TroublePatch.Keep,
+            older = null,
+        )
+        assertEquals(false, seq6.loading)
+        assertEquals(TroublePatch.Set(null), seq6.trouble)
+        assertEquals(false, seq6.older)
+
+        state = applyRankDerived(
+            state,
+            derived(
+                loading = seq6.loading,
+                older = seq6.older,
+                trouble = seq6.trouble,
+            ),
+        )
+        gate.clearIfVersion(seq6.version)
+
+        assertFalse(state.loading)
+        assertNull(state.trouble)
+        assertFalse(state.olderLoading)
+        assertTrue(gate.peek().isIdle())
+    }
+
+    /**
+     * A newer explicit trouble (or clear) replaces pending before the older
+     * sequence applies; clearIfVersion of the old resolve must not wipe it.
+     */
+    @Test
+    fun newerExplicitTroubleSupersedesPendingError() {
+        val gate = PendingStatusGate()
+        var state = ui(loading = true).copy(trouble = null)
+
+        val oldVersion = gate.submit(loading = false, trouble = "Hacker News is down", older = false)
+        val oldResolved = gate.resolve(
+            loading = false,
+            trouble = TroublePatch.Set("Hacker News is down"),
+            older = false,
+        )
+        assertEquals(oldVersion, oldResolved.version)
+
+        // Newer explicit status before the old seq applies.
+        val newVersion = gate.submit(loading = false, trouble = null, older = false)
+        assertTrue(newVersion > oldVersion)
+
+        // Old seq tries to clear after discard — pending must stay.
+        gate.clearIfVersion(oldResolved.version)
+        assertFalse(gate.peek().isIdle())
+        assertEquals(TroublePatch.Set(null), gate.peek().trouble)
+
+        val newer = gate.resolve(
+            loading = null,
+            trouble = TroublePatch.Keep,
+            older = null,
+        )
+        assertEquals(false, newer.loading)
+        assertEquals(TroublePatch.Set(null), newer.trouble)
+
+        state = applyRankDerived(
+            state,
+            derived(
+                loading = newer.loading,
+                older = newer.older,
+                trouble = newer.trouble,
+            ),
+        )
+        gate.clearIfVersion(newer.version)
+
+        assertFalse(state.loading)
+        assertNull(state.trouble)
+        assertTrue(gate.peek().isIdle())
+    }
 }
