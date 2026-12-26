@@ -275,30 +275,117 @@ data class MoversPreview(
 )
 
 /**
- * Compute the top mover purely from in-memory [Story] data (no snapshot DB).
- * Returns null when no mover can be derived without querying the snapshot database.
+ * Compute the top real mover from in-memory [Story] data using the same shared
+ * [buildRealMovers] logic as the expanded chart (no DB reads while collapsed).
+ * Returns null when no story has a real gain worth showing, so Movers hides.
  */
 fun collapsedMoversPreview(
     stories: List<Story>,
     mode: Mode,
     nowSec: Long,
     windowSec: Long,
-    allowEstimate: Boolean,
+    minGain: Double = MIN_REAL_MOVER_GAIN,
 ): MoversPreview? {
     if (stories.isEmpty() || windowSec <= 0L) return null
-    val chart = buildMoversOverTime(
+    val chart = buildRealMovers(
         stories = stories,
         samplesById = emptyMap(),
         nowSec = nowSec,
         windowSec = windowSec,
         plotLimit = 1,
         deltaMode = true,
-        allowEstimate = allowEstimate,
+        minGain = minGain,
         mode = mode,
     )
     val top = chart.series.firstOrNull() ?: return null
-    if (!top.delta.isFinite() || top.delta < 1.0) return null
     val cleanTitle = top.title.trim()
     if (cleanTitle.isEmpty()) return null
     return MoversPreview(title = cleanTitle, delta = top.delta)
+}
+
+/** Allow 3 title lines on compact cards at large font scales (1.3x and up). */
+fun cardTitleMaxLines(fontScale: Float): Int = if (fontScale >= 1.3f) 3 else 2
+
+/** Pure JVM compact number formatter matching core's `fmt_compact`. */
+fun formatCompactCount(n: Double): String {
+    if (!n.isFinite()) return "0"
+    val neg = n < 0.0
+    val v = kotlin.math.abs(n)
+    val scales = arrayOf(
+        1_000_000_000_000.0 to "T",
+        1_000_000_000.0 to "B",
+        1_000_000.0 to "M",
+        1_000.0 to "k",
+    )
+    for ((div, suffix) in scales) {
+        if (v >= div) {
+            val scaled = v / div
+            val text = if (scaled < 10.0) {
+                val rounded = kotlin.math.round(scaled * 10.0) / 10.0
+                if (rounded >= 10.0) {
+                    kotlin.math.round(rounded).toLong().toString()
+                } else {
+                    val tenths = kotlin.math.round(rounded * 10.0).toLong()
+                    if (tenths % 10L == 0L) (tenths / 10L).toString() else "${tenths / 10L}.${tenths % 10L}"
+                }
+            } else {
+                kotlin.math.round(scaled).toLong().toString()
+            }
+            return if (neg) "-$text$suffix" else "$text$suffix"
+        }
+    }
+    val whole = kotlin.math.round(v).toLong()
+    return if (neg && whole != 0L) "-$whole" else whole.toString()
+}
+
+/** Format compact point count with proper singular/plural ("1 pt" vs "42 pts"). */
+fun formatPoints(score: Double): String {
+    val text = formatCompactCount(score)
+    return if (text == "1") "1 pt" else "$text pts"
+}
+
+/** Format full-word point count ("1 point" vs "42 points"). */
+fun formatPointsLong(score: Double): String {
+    val text = formatCompactCount(score)
+    return if (text == "1") "1 point" else "$text points"
+}
+
+/** Format star count with proper singular/plural ("1 star" vs "42 stars"). */
+fun formatStars(score: Double): String {
+    val text = formatCompactCount(score)
+    return if (text == "1") "1 star" else "$text stars"
+}
+
+/** Clean single-line repository description for repo cards (strips appended Trendshift tag lines). */
+fun repoDescriptionLine(story: Story): String =
+    story.blurb.substringBefore('\n').trim()
+
+/** True when [Story.extra] holds an explicit period star gain (Shift or legacy GH Trending HTML). */
+fun hasPeriodStarGain(story: Story): Boolean =
+    story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")
+
+/**
+ * Plain-language offline / HTTP error message shared across every feed source
+ * (Hacker News, GitHub, Trendshift, Wikipedia). Never leaks raw socket or DNS strings.
+ */
+fun plainTroubleMessage(
+    sourceName: String,
+    httpCode: Int?,
+    retryAfterSec: Long? = null,
+): String {
+    val limited = httpCode == 429 || (httpCode == 403 && sourceName == "GitHub")
+    val base = when {
+        httpCode == null -> "Couldn't reach $sourceName. Check your connection."
+        limited -> "$sourceName is limiting requests. Try again in a minute."
+        httpCode in 500..599 -> "$sourceName is having trouble right now (error $httpCode)."
+        else -> "$sourceName turned down the request (error $httpCode)."
+    }
+    if (retryAfterSec != null && retryAfterSec in 1L..3600L) {
+        if (limited && "in a minute" in base) {
+            val whenText = if (retryAfterSec < 90L) "$retryAfterSec seconds" else "${(retryAfterSec + 59L) / 60L} minutes"
+            return base.replace("in a minute", "in $whenText")
+        }
+        if ("Try again" !in base) return "$base Try again in ${retryAfterSec}s."
+    }
+    return base
 }

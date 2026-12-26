@@ -77,7 +77,7 @@ internal fun DotSkeletonCard(
     }
 }
 
-/** Slim offline/error banner shown above a cached list with a Retry action. */
+/** Calm offline/error banner shown above a cached list with an error-colored icon and Retry action. */
 @Composable
 internal fun TroubleBanner(
     text: String,
@@ -88,7 +88,7 @@ internal fun TroubleBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = colors.errorContainer,
+        color = colors.surfaceContainerHigh,
     ) {
         Row(
             Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -97,7 +97,7 @@ internal fun TroubleBanner(
             Icon(
                 Icons.Filled.Warning,
                 contentDescription = null,
-                tint = colors.onErrorContainer,
+                tint = colors.error,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -105,12 +105,12 @@ internal fun TroubleBanner(
                 text,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.onErrorContainer,
+                color = colors.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             TextButton(onClick = onRetry) {
-                Text("Retry", color = colors.onErrorContainer, fontWeight = FontWeight.Bold)
+                Text("Retry", color = colors.primary, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -148,7 +148,7 @@ internal fun NoticeBanner(
     }
 }
 
-/** First-load error state with a quiet dot scene and retry button. */
+/** First-load error state with a quiet dot scene, strong error notice, and retry button. */
 @Composable
 internal fun ErrorState(
     message: String,
@@ -162,12 +162,30 @@ internal fun ErrorState(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         DotLandscape(Modifier.fillMaxWidth().height(116.dp))
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.onSurface,
-            textAlign = TextAlign.Center,
-        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.errorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = colors.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         Button(onClick = onRetry) { Text("Try again") }
     }
 }

@@ -1,12 +1,14 @@
 package app.karmugil.trending.logic
 
 /**
- * Multi-series overview of top movers using the **same past curve as each
- * post card** ([growthSeries] / GrowthSpark). Timed snapshots only fill in
- * when the card path has nothing to draw.
+ * Multi-series overview of top movers using real recorded gains (snapshots,
+ * spark history, or explicit period star gains on Shift / legacy GH Trending).
  *
  * Pure: no Android; unit-tested in `MoversOverTimeTest`.
  */
+
+/** Minimum real gain (points or stars) required for Movers to show an item. */
+const val MIN_REAL_MOVER_GAIN = 5.0
 
 /** One score sample at unix time [t] (seconds). */
 data class TimedScore(
@@ -29,7 +31,7 @@ data class MoverSeries(
      * already `absolute - firstInWindow`; otherwise absolute scores.
      */
     val points: List<TimedScore>,
-    /** True when points came from measured spark/snapshots; false for estimates. */
+    /** True when points/gain came from real recorded data; false for estimates. */
     val measured: Boolean,
     /** Last absolute score minus first absolute score in the window. */
     val delta: Double,
@@ -55,15 +57,158 @@ data class MoversOverTimeChart(
     val mode: Mode = Mode.RISING,
 )
 
+/** Feed-aware title, time span, and axis labels for the Movers overview. */
+data class MoversAxisSpec(
+    val title: String,
+    val windowSec: Long,
+    val windowSubtitle: String,
+    val startLabel: String,
+    val midLabel: String,
+    val endLabel: String = "now",
+)
+
 /**
- * Build a multi-series movers-over-time chart.
+ * Derive the Movers title, window span, and axis labels from the active feed
+ * so HN's sort mode or hour window never leaks into Trending, Shift, or Spikes.
+ */
+fun moversAxisSpec(
+    feedId: FeedId,
+    mode: Mode,
+    hours: Int,
+    spikesCreatedWithin: Int = hours,
+): MoversAxisSpec = when (feedId) {
+    FeedId.TRENDSHIFT, FeedId.GH_TRENDING -> when (hours) {
+        24 -> MoversAxisSpec(
+            title = "Gainers this month",
+            windowSec = 30L * 86_400L,
+            windowSubtitle = "30d → now",
+            startLabel = "30d",
+            midLabel = "15d",
+        )
+        6 -> MoversAxisSpec(
+            title = "Gainers this week",
+            windowSec = 7L * 86_400L,
+            windowSubtitle = "7d → now",
+            startLabel = "7d",
+            midLabel = "3d",
+        )
+        else -> MoversAxisSpec(
+            title = "Gainers today",
+            windowSec = 86_400L,
+            windowSubtitle = "today → now",
+            startLabel = "24h",
+            midLabel = "12h",
+        )
+    }
+    FeedId.SPIKES -> {
+        val h = when (spikesCreatedWithin) {
+            6, 12, 24 -> spikesCreatedWithin
+            else -> 24
+        }
+        MoversAxisSpec(
+            title = "Spikes over time",
+            windowSec = h * 3_600L,
+            windowSubtitle = "${h}h → now",
+            startLabel = "${h}h",
+            midLabel = "${h / 2}h",
+        )
+    }
+    FeedId.HN, FeedId.GH_NEW, FeedId.WORLD -> {
+        val h = normalizeHours(hours)
+        val title = when (mode) {
+            Mode.HOT -> "Top over time"
+            Mode.RISING -> "Rising over time"
+            Mode.NEW -> "New over time"
+        }
+        val mid = if (h == 1) "30m" else "${h / 2}h"
+        MoversAxisSpec(
+            title = title,
+            windowSec = h * 3_600L,
+            windowSubtitle = "${h}h → now",
+            startLabel = "${h}h",
+            midLabel = mid,
+        )
+    }
+}
+
+/**
+ * Shared real-gain Movers builder used by BOTH the collapsed Movers preview row
+ * and the expanded Movers chart.
  *
- * Ranks like the feed for [mode]: Top by score, Rising by [storySpeed], New by
- * post time. Keeps the first [plotLimit] stories that yield ≥2 curve points.
- * Rising still drops rows under [minSpeed]; Top drops rows under that score.
- *
- * **Same data as the post card:** prefers [growthSeries] (spark / estimate).
- * Timed [samplesById] are used only when the card path is empty.
+ * Rules:
+ * - Never counts total stars/score as growth and never shows purely estimated curves.
+ * - Uses only real gain: timed snapshots within `[nowSec - windowSec, nowSec]`,
+ *   recorded `story.spark` deltas (`last - first`), or explicit period star gains
+ *   on Shift (`ts:*`) and legacy HTML Trending (`gh:trending:*`).
+ * - Drops stories whose real gain is below [minGain] (default [MIN_REAL_MOVER_GAIN]),
+ *   so when no story has a meaningful real gain the returned series list is empty
+ *   and the UI hides Movers completely.
+ * - Always picks stories with the largest real gain first.
+ */
+fun buildRealMovers(
+    stories: List<Story>,
+    samplesById: Map<String, List<TimedScore>>,
+    nowSec: Long,
+    windowSec: Long,
+    plotLimit: Int = 5,
+    deltaMode: Boolean = true,
+    minGain: Double = MIN_REAL_MOVER_GAIN,
+    mode: Mode = Mode.RISING,
+): MoversOverTimeChart {
+    val end = nowSec
+    val start = nowSec - windowSec.coerceAtLeast(0L)
+    if (plotLimit <= 0 || windowSec <= 0L || stories.isEmpty()) {
+        return MoversOverTimeChart(emptyList(), start, end, deltaMode, mode)
+    }
+
+    data class Candidate(
+        val story: Story,
+        val curve: BuiltCurve,
+        val delta: Double,
+    )
+
+    val candidates = ArrayList<Candidate>()
+    val seenIds = HashSet<String>(stories.size)
+    for (story in stories) {
+        if (!seenIds.add(story.id)) continue
+        val curve = realGainCurve(story, samplesById[story.id], start, end, nowSec) ?: continue
+        val delta = curve.absolute.last().score - curve.absolute.first().score
+        if (!delta.isFinite() || delta < minGain) continue
+        candidates.add(Candidate(story, curve, delta))
+    }
+
+    candidates.sortWith(compareByDescending<Candidate> { it.delta }.thenBy { it.story.id })
+
+    val out = ArrayList<MoverSeries>(plotLimit.coerceAtMost(candidates.size))
+    for (candidate in candidates) {
+        if (out.size >= plotLimit) break
+        val (story, curve, delta) = candidate
+        val firstScore = curve.absolute.first().score
+        val points = if (deltaMode) {
+            curve.absolute.map { TimedScore(it.t, it.score - firstScore) }
+        } else {
+            curve.absolute
+        }
+        out.add(
+            MoverSeries(
+                id = story.id,
+                title = story.title,
+                url = story.url,
+                speed = storySpeed(story),
+                colorIndex = out.size,
+                points = points,
+                measured = curve.measured,
+                delta = delta,
+                rates = curve.rates,
+                spikeMask = curve.spikes,
+            ),
+        )
+    }
+    return MoversOverTimeChart(out, start, end, deltaMode, mode)
+}
+
+/**
+ * Legacy multi-series movers-over-time builder kept for direct unit tests.
  */
 fun buildMoversOverTime(
     stories: List<Story>,
@@ -143,6 +288,81 @@ private data class BuiltCurve(
     val rates: List<Float>,
     val spikes: List<Boolean>,
 )
+
+/**
+ * Extract a strictly real (non-estimated) period gain curve for [story].
+ * Never treats total score/stars as period growth.
+ */
+private fun realGainCurve(
+    story: Story,
+    timed: List<TimedScore>?,
+    windowStart: Long,
+    windowEnd: Long,
+    nowSec: Long,
+): BuiltCurve? {
+    // 1) Explicit period star gain (Trendshift `ts:*` or legacy HTML `gh:trending:*`).
+    if (story.id.startsWith("ts:") || story.id.startsWith("gh:trending:")) {
+        val gained = story.extra
+        if (!gained.isFinite() || gained < 1.0) return null
+        val fromTimed = timed
+            ?.asSequence()
+            ?.filter { it.t in windowStart..windowEnd && it.score.isFinite() }
+            ?.sortedBy { it.t }
+            ?.toList()
+            .orEmpty()
+        if (fromTimed.size >= 2 && fromTimed.last().score - fromTimed.first().score >= 1.0) {
+            return BuiltCurve(fromTimed, measured = true, rates = emptyList(), spikes = emptyList())
+        }
+        val shaped = growthSeries(story, nowSec, allowEstimate = true)
+        val baseScore = (story.score - gained).coerceAtLeast(0.0)
+        val cumulative = if (shaped.cumulative.size >= 2) {
+            shaped.cumulative.map { (baseScore + it.toDouble()).toFloat() }
+        } else {
+            listOf(baseScore.toFloat(), (baseScore + gained).toFloat())
+        }
+        val absolute = spaceAcrossWindow(cumulative, windowStart, windowEnd)
+        return BuiltCurve(
+            absolute = absolute,
+            measured = true,
+            rates = shaped.rates,
+            spikes = shaped.spikeMask,
+        )
+    }
+
+    // 2) Timed snapshots recorded inside the active window (most accurate period delta).
+    val fromTimed = timed
+        ?.asSequence()
+        ?.filter { it.t in windowStart..windowEnd && it.score.isFinite() }
+        ?.sortedBy { it.t }
+        ?.toList()
+        .orEmpty()
+    if (fromTimed.size >= 2) {
+        val delta = fromTimed.last().score - fromTimed.first().score
+        if (delta.isFinite() && delta > 0.0) {
+            return BuiltCurve(fromTimed, measured = true, rates = emptyList(), spikes = emptyList())
+        }
+    }
+
+    // 3) Real recorded spark snapshots on the story (`last - first` is observed gain, never total score).
+    if (story.spark.size >= 2) {
+        val pts = story.spark.filter { it.isFinite() && it >= 0.0 }.map { it.toFloat() }
+        if (pts.size >= 2) {
+            val delta = pts.last().toDouble() - pts.first().toDouble()
+            if (delta.isFinite() && delta > 0.0) {
+                val growth = growthSeries(story, nowSec, allowEstimate = false)
+                val absolute = spaceAcrossWindow(pts, windowStart, windowEnd)
+                return BuiltCurve(
+                    absolute = absolute,
+                    measured = true,
+                    rates = if (growth.measured && growth.rates.size == pts.size) growth.rates else emptyList(),
+                    spikes = if (growth.measured && growth.spikeMask.size == pts.size) growth.spikeMask else emptyList(),
+                )
+            }
+        }
+    }
+
+    return null
+}
 
 /**
  * Prefer the card's [growthSeries] curve (spark / estimate with rates + spikes).

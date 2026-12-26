@@ -364,9 +364,11 @@ fun DotGrowthChart(
         }
     }
     val colors = MaterialTheme.colorScheme
-    val spikeColor = colors.tertiary
+    val estimateDim = if (series.measured) 1f else 0.48f
+    val drawColor = color.copy(alpha = color.alpha * estimateDim)
+    val spikeColor = colors.tertiary.copy(alpha = estimateDim)
     val unlitColor = colors.onSurfaceVariant
-    val axisColor = color.copy(alpha = 0.55f)
+    val axisColor = drawColor.copy(alpha = 0.55f)
     val levels = remember { DotLevels(6) }
 
     Column(
@@ -431,7 +433,7 @@ fun DotGrowthChart(
                         }
                     }
                 }
-                levels.flush(this, color, { 0.35f + 0.60f * it }, { dotDiameter * (0.78f + 0.24f * it) })
+                levels.flush(this, drawColor, { 0.35f + 0.60f * it }, { dotDiameter * (0.78f + 0.24f * it) })
 
                 // Spike columns in theme tertiary color.
                 levels.clear()
@@ -454,7 +456,7 @@ fun DotGrowthChart(
                 val tip = lastTopCenter
                 if (tip != null && tip.x.isFinite() && tip.y.isFinite()) {
                     drawCircle(
-                        color = if (lastTopSpike) spikeColor else color,
+                        color = if (lastTopSpike) spikeColor else drawColor,
                         radius = (dotDiameter * 0.72f).coerceAtLeast(2.2.dp.toPx()),
                         center = tip,
                     )
@@ -471,7 +473,7 @@ fun DotGrowthChart(
                         deltaText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = color,
+                        color = drawColor,
                         maxLines = 1,
                     )
                     when {

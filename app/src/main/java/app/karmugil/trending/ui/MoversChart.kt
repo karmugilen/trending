@@ -50,13 +50,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.data.SnapshotStore
+import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.MoverSeries
+import app.karmugil.trending.logic.MoversAxisSpec
 import app.karmugil.trending.logic.MoversOverTimeChart
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.TimedScore
-import app.karmugil.trending.logic.buildMoversOverTime
+import app.karmugil.trending.logic.buildRealMovers
 import app.karmugil.trending.logic.collapsedMoversPreview
+import app.karmugil.trending.logic.moversAxisSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -105,35 +108,38 @@ internal fun moversChartTitle(mode: Mode): String = when (mode) {
 @Composable
 internal fun MoversCollapsibleSection(
     stories: List<Story>,
+    feedId: FeedId,
     mode: Mode,
     nowSec: Long,
     hours: Int,
+    spikesCreatedWithin: Int,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     deltaMode: Boolean,
     onDeltaModeChange: (Boolean) -> Unit,
-    allowEstimate: Boolean,
     selectedId: String?,
     onSelect: (MoverSeries) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val windowSec = if (hours in 1..168) hours * 3600L else 24L * 3600L
+    val spec = remember(feedId, mode, hours, spikesCreatedWithin) {
+        moversAxisSpec(feedId, mode, hours, spikesCreatedWithin)
+    }
+    val windowSec = spec.windowSec
 
     if (!expanded) {
-        val preview = remember(stories, mode, nowSec / 60, windowSec, allowEstimate) {
+        val preview = remember(stories, mode, nowSec / 60, windowSec) {
             collapsedMoversPreview(
                 stories = stories,
                 mode = mode,
                 nowSec = nowSec,
                 windowSec = windowSec,
-                allowEstimate = allowEstimate,
             )
-        }
-        val deltaText = remember(preview?.delta) {
-            preview?.delta?.let { "+${TrendingCore.fmtCompact(it)}" }
+        } ?: return
+        val deltaText = remember(preview.delta) {
+            "+${TrendingCore.fmtCompact(preview.delta)}"
         }
         CollapsedMoversRow(
-            title = preview?.title,
+            title = preview.title,
             deltaText = deltaText,
             expanded = false,
             onClick = { onExpandedChange(true) },
@@ -163,34 +169,25 @@ internal fun MoversCollapsibleSection(
             }
         }
     }
-    val chart = remember(stories, samplesById, nowSec / 60, windowSec, deltaMode, allowEstimate, mode) {
-        buildMoversOverTime(
+    val chart = remember(stories, samplesById, nowSec / 60, windowSec, deltaMode, mode) {
+        buildRealMovers(
             stories = stories,
             samplesById = samplesById,
             nowSec = nowSec,
             windowSec = windowSec,
             plotLimit = 5,
             deltaMode = deltaMode,
-            allowEstimate = allowEstimate,
             mode = mode,
         )
     }
-    if (chart.series.isEmpty()) {
-        CollapsedMoversRow(
-            title = "No mover data yet",
-            deltaText = null,
-            expanded = true,
-            onClick = { onExpandedChange(false) },
-            modifier = modifier,
-        )
-        return
-    }
+    if (chart.series.isEmpty()) return
     MoversChart(
         chart = chart,
         selectedId = selectedId,
         onSelect = onSelect,
         deltaMode = deltaMode,
         onDeltaModeChange = onDeltaModeChange,
+        axisSpec = spec,
         onCollapse = { onExpandedChange(false) },
         modifier = modifier,
     )
@@ -296,22 +293,24 @@ fun MoversChart(
     deltaMode: Boolean,
     onDeltaModeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    axisSpec: MoversAxisSpec? = null,
     onCollapse: (() -> Unit)? = null,
 ) {
     if (chart.series.isEmpty()) return
     val colors = MaterialTheme.colorScheme
     val series = chart.series.take(5)
-    val windowLabel = remember(chart.windowStart, chart.windowEnd) {
-        windowSubtitle(chart.windowStart, chart.windowEnd)
+    val windowLabel = remember(axisSpec, chart.windowStart, chart.windowEnd) {
+        axisSpec?.windowSubtitle ?: windowSubtitle(chart.windowStart, chart.windowEnd)
     }
-    val axis = remember(chart.windowStart, chart.windowEnd) {
-        axisLabels(chart.windowStart, chart.windowEnd)
+    val axis = remember(axisSpec, chart.windowStart, chart.windowEnd) {
+        axisSpec?.let { Triple(it.startLabel, it.midLabel, it.endLabel) }
+            ?: axisLabels(chart.windowStart, chart.windowEnd)
     }
     val anyEstimated = series.any { !it.measured }
     val fillSeries = series.firstOrNull { it.id == selectedId } ?: series.firstOrNull()
     val peakLabel = remember(series, deltaMode) { peakLabel(series, deltaMode) }
     val subtitle = if (peakLabel != null) "$windowLabel · $peakLabel" else windowLabel
-    val title = moversChartTitle(chart.mode)
+    val title = axisSpec?.title ?: moversChartTitle(chart.mode)
 
     Surface(
         modifier = modifier
@@ -750,6 +749,7 @@ private fun windowSubtitle(windowStart: Long, windowEnd: Long): String {
     return when (span) {
         3_600L -> "1h → now"
         21_600L -> "6h → now"
+        43_200L -> "12h → now"
         86_400L -> "24h → now"
         else -> "past → now"
     }
@@ -760,6 +760,7 @@ private fun axisLabels(windowStart: Long, windowEnd: Long): Triple<String, Strin
     return when (span) {
         3_600L -> Triple("1h", "30m", "now")
         21_600L -> Triple("6h", "3h", "now")
+        43_200L -> Triple("12h", "6h", "now")
         86_400L -> Triple("24h", "12h", "now")
         else -> Triple("start", "", "now")
     }

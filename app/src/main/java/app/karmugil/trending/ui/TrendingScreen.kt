@@ -82,7 +82,6 @@ import app.karmugil.trending.ui.feed.FeedTopBar
 import app.karmugil.trending.ui.feed.FilterContent
 import app.karmugil.trending.ui.feed.FilterSheet
 import app.karmugil.trending.ui.feed.FirstLoadScene
-import app.karmugil.trending.ui.feed.NoticeBanner
 import app.karmugil.trending.ui.feed.ScrollToTopButton
 import app.karmugil.trending.ui.feed.SpikesWordRow
 import app.karmugil.trending.ui.feed.SpikesWordsEmpty
@@ -729,11 +728,6 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
             )
         }
     }
-    if (feed?.notice != null) {
-        item(key = "notice") {
-            NoticeBanner(feed.notice, modifier = pad.padding(top = 8.dp))
-        }
-    }
     when {
         feed == null && ui.trouble != null -> item(key = "error") {
             ErrorState(ui.trouble, onRetry = list.onRetry, modifier = pad)
@@ -776,14 +770,15 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                 item(key = "movers") {
                     MoversCollapsibleSection(
                         stories = feed.shown,
+                        feedId = ui.feedId,
                         mode = ui.mode,
                         nowSec = ui.nowSec,
                         hours = ui.hours,
+                        spikesCreatedWithin = ui.spikesCreatedWithin,
                         expanded = list.moversExpanded,
                         onExpandedChange = list.onMoversExpandedChange,
                         deltaMode = list.moversDeltaMode,
                         onDeltaModeChange = list.onMoversDeltaMode,
-                        allowEstimate = list.chartMethod.allowEstimate,
                         selectedId = list.focusStoryId,
                         onSelect = list.onJumpToMover,
                         modifier = pad.padding(bottom = 8.dp),

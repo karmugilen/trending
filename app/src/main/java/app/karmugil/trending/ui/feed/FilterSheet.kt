@@ -412,6 +412,17 @@ internal fun FilterContent(
             }
         }
 
+        // 8. Feed provenance note (moved from list banner to keep feed clean)
+        val feedNotice = ui.feed?.notice?.takeIf { it.isNotBlank() }
+        if (feedNotice != null) {
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+            Text(
+                text = feedNotice,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
         Spacer(Modifier.height(4.dp))
     }
 }

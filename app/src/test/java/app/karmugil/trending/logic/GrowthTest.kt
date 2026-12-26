@@ -3,6 +3,8 @@ package app.karmugil.trending.logic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -167,5 +169,39 @@ class GrowthTest {
         assertEquals(0f, GrowthSeries.EMPTY.delta, 0f)
         assertFalse(GrowthSeries.EMPTY.measured)
         assertEquals(0, GrowthSeries.EMPTY.spikeCount)
+    }
+
+    @Test
+    fun compactMeasuredGrowth_requiresThreeRealSnapshotsWithShape() {
+        val now = 1_700_003_600L
+        val brandNew = story(id = "hn:1", score = 1.0, heat = 1.0, t = now - 60L, spark = emptyList())
+        assertNull(compactMeasuredGrowth(brandNew, now))
+
+        val twoPoints = story(id = "hn:2", score = 40.0, t = now - 600L, spark = listOf(10.0, 40.0))
+        assertNull(compactMeasuredGrowth(twoPoints, now))
+
+        val flatThree = story(id = "hn:3", score = 50.0, t = now - 1800L, spark = listOf(50.0, 50.0, 50.0))
+        assertNull(compactMeasuredGrowth(flatThree, now))
+
+        val shiftNoSpark = story(id = "ts:1:9", score = 28_000.0, extra = 420.0, t = now - 3600L, spark = emptyList())
+        assertNull(compactMeasuredGrowth(shiftNoSpark, now))
+
+        val realThree = story(id = "hn:4", score = 120.0, t = now - 3600L, spark = listOf(10.0, 45.0, 120.0))
+        val compact = compactMeasuredGrowth(realThree, now)
+        assertNotNull(compact)
+        assertTrue(compact!!.measured)
+        assertEquals(3, compact.cumulative.size)
+        assertEquals(110f, compact.delta, 0.01f)
+    }
+
+    @Test
+    fun trendshift_chartsPeriodGainNotTotalStars() {
+        val s = story(id = "ts:1:42", score = 28_000.0, extra = 350.0, heat = 400.0)
+        val series = growthSeries(s, nowSec = 1_700_000_000L, allowEstimate = true)
+        assertFalse(series.measured)
+        assertEquals(350f, series.delta, 1f)
+
+        val noGain = story(id = "ts:1:43", score = 28_000.0, extra = 0.0, heat = 10.0)
+        assertEquals(GrowthSeries.EMPTY, growthSeries(noGain, nowSec = 1_700_000_000L, allowEstimate = true))
     }
 }

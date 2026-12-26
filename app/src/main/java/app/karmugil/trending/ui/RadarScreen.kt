@@ -45,8 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,7 +58,11 @@ import app.karmugil.trending.logic.Briefing
 import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.briefingUniqueStories
+import app.karmugil.trending.logic.cardTitleMaxLines
+import app.karmugil.trending.logic.formatPoints
+import app.karmugil.trending.logic.formatStars
 import app.karmugil.trending.logic.radarHeadline
+import app.karmugil.trending.ui.feed.CompactCommentAction
 
 /** Daily "catch up" briefing page. */
 @Composable
@@ -319,33 +323,18 @@ private fun RadarDotHeader(
     onRefresh: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 96.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Dedicated dot-radar strip above the text so the radar ring never touches text at any font scale.
         DotRadar(
-            modifier = Modifier.matchParentSize(),
-            moving = loading,
-        )
-        Box(
             modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            colors.background.copy(alpha = 0.88f),
-                            colors.background.copy(alpha = 0.64f),
-                            colors.background.copy(alpha = 0.84f),
-                        ),
-                    ),
-                ),
+                .fillMaxWidth()
+                .height(40.dp),
+            moving = loading,
         )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.Center)
-                .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
@@ -365,7 +354,7 @@ private fun RadarDotHeader(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.primary,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -436,16 +425,21 @@ private fun RadarStoryCard(
     onToggleSave: (Story) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale
     val isAlert = !read && badgeIsAlert
-    val metaLine = remember(story.id, story.score, story.heat, story.domain, story.t, nowSec) {
+    val isGh = story.id.startsWith("gh:")
+    val siteText = remember(story.id, story.domain, story.meta, isGh) {
+        if (isGh) story.meta.ifEmpty { "github.com" } else story.domain
+    }
+    val statsText = remember(story.id, story.score, story.heat, story.t, nowSec / 60, isGh) {
         buildList {
-            if (story.domain.isNotEmpty()) add(story.domain)
-            add("${TrendingCore.fmtCompact(story.score)} pts")
+            add(if (isGh) formatStars(story.score) else formatPoints(story.score))
             if (story.heat >= 10.0) add("+${story.heat.toInt()}/h")
             add(TrendingCore.fmtAgo(story.t, nowSec))
         }.joinToString(" · ")
     }
     val hasThread = story.talk.isNotEmpty() && story.talk != story.url && story.extra > 0
+    val metaColor = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f)
 
     Card(
         modifier = Modifier
@@ -461,83 +455,101 @@ private fun RadarStoryCard(
         ),
         border = if (isAlert) BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)) else null,
     ) {
-        Column(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (badge.isNotEmpty()) {
-                val container = when {
-                    badgeIsAlert && !read -> colors.errorContainer
-                    badgeIsAlert -> colors.errorContainer.copy(alpha = 0.45f)
-                    !read -> colors.tertiaryContainer
-                    else -> colors.tertiaryContainer.copy(alpha = 0.45f)
-                }
-                val content = when {
-                    badgeIsAlert -> colors.onErrorContainer
-                    else -> colors.onTertiaryContainer
-                }
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = container,
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = content.copy(alpha = if (read) 0.65f else 1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-
-            Text(
-                text = story.title,
-                modifier = Modifier.padding(end = 8.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
-                color = if (read) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = metaLine,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (hasThread) {
-                    IconButton(
-                        onClick = { onOpenThread(story) },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                if (badge.isNotEmpty()) {
+                    val container = when {
+                        badgeIsAlert && !read -> colors.errorContainer
+                        badgeIsAlert -> colors.errorContainer.copy(alpha = 0.45f)
+                        !read -> colors.tertiaryContainer
+                        else -> colors.tertiaryContainer.copy(alpha = 0.45f)
+                    }
+                    val content = when {
+                        badgeIsAlert -> colors.onErrorContainer
+                        else -> colors.onTertiaryContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = container,
                     ) {
-                        Icon(
-                            imageVector = AppIcons.Comment,
-                            contentDescription = "Open discussion (${story.extra.toInt()} comments)",
-                            tint = colors.onSurfaceVariant.copy(alpha = if (read) 0.55f else 1f),
-                            modifier = Modifier.size(18.dp),
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = content.copy(alpha = if (read) 0.65f else 1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
-                IconButton(
-                    onClick = { onToggleSave(story) },
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+
+                Text(
+                    text = story.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
+                    color = if (read) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
+                    maxLines = cardTitleMaxLines(fontScale),
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
-                        contentDescription = if (saved) "Remove from saved" else "Save story",
-                        tint = if (saved) colors.primary else colors.onSurfaceVariant.copy(alpha = if (read) 0.55f else 1f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (siteText.isNotEmpty()) {
+                            Text(
+                                text = siteText,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = metaColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = if (siteText.isNotEmpty()) " · $statsText" else statsText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = metaColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (hasThread) {
+                        val count = story.extra.toInt()
+                        CompactCommentAction(
+                            text = "$count",
+                            tint = metaColor,
+                            contentDescription = if (count == 1) "1 comment, open discussion" else "$count comments, open discussion",
+                            onClick = { onOpenThread(story) },
+                        )
+                    }
                 }
+            }
+            IconButton(
+                onClick = { onToggleSave(story) },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+                Icon(
+                    imageVector = if (saved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                    contentDescription = if (saved) "Remove from saved" else "Save story",
+                    tint = if (saved) colors.primary else colors.onSurfaceVariant.copy(alpha = if (read) 0.55f else 1f),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

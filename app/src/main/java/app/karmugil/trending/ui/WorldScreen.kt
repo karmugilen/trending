@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -350,20 +352,26 @@ private fun WorldTroubleBanner(text: String, onRetry: () -> Unit, modifier: Modi
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.errorContainer,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceContainerHigh,
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer)
+            Icon(
+                Icons.Filled.Warning,
+                contentDescription = null,
+                tint = colors.error,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
             TextButton(
                 onClick = onRetry,
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-                Text("Retry", color = colors.onErrorContainer, fontWeight = FontWeight.Bold)
+                Text("Retry", color = colors.primary, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -371,12 +379,31 @@ private fun WorldTroubleBanner(text: String, onRetry: () -> Unit, modifier: Modi
 
 @Composable
 private fun WorldErrorCard(message: String, onRetry: () -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
     Column(
         modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.errorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = colors.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.onErrorContainer)
+            }
+        }
         Button(
             onClick = onRetry,
             modifier = Modifier.defaultMinSize(minHeight = 48.dp),

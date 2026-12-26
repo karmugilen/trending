@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.formatPointsLong
 import app.karmugil.trending.logic.interestKeywordFor
 import app.karmugil.trending.logic.interestsContain
 import app.karmugil.trending.logic.muteSuggestionsFor
@@ -223,7 +224,7 @@ internal fun StorySheet(
                             supportingContent = {
                                 Text(
                                     listOf(
-                                        "${TrendingCore.fmtCompact(thread.score)} ${if (thread.score == 1.0) "point" else "points"}",
+                                        formatPointsLong(thread.score),
                                         "${TrendingCore.fmtCompact(thread.extra)} ${if (thread.extra == 1.0) "comment" else "comments"}",
                                         agoPhrase(thread.t, nowSec),
                                     ).joinToString(" · "),

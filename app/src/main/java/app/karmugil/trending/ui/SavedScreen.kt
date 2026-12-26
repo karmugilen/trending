@@ -61,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,7 +73,10 @@ import app.karmugil.trending.logic.Flags
 import app.karmugil.trending.logic.SavedFilter
 import app.karmugil.trending.logic.SavedSort
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.cardTitleMaxLines
 import app.karmugil.trending.logic.filterAndSortSaved
+import app.karmugil.trending.logic.formatPoints
+import app.karmugil.trending.logic.formatStars
 import kotlinx.coroutines.launch
 
 /** Reading list of saved stories with search, sort, filters, and swipe-to-remove. */
@@ -427,11 +431,12 @@ private fun SavedCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale
     val story = item.story
     val hn = story.id.startsWith("hn:")
-    val gh = story.id.startsWith("gh:")
+    val gh = story.id.startsWith("gh:") || story.id.startsWith("ts:")
     val shape = RoundedCornerShape(14.dp)
-    val meta = remember(item.story.id, item.savedAt, nowSec) {
+    val siteText = remember(item.story.id, story.domain, story.meta, hn, gh) {
         buildList {
             add(
                 when {
@@ -442,8 +447,10 @@ private fun SavedCard(
             )
             if (gh && story.meta.isNotEmpty()) add(story.meta)
             if (story.has(Flags.SECURITY) && story.tag.isNotEmpty()) add(story.tag)
-            add("saved ${savedAgo(item.savedAt, nowSec)}")
         }.joinToString(" · ")
+    }
+    val savedTimeText = remember(item.savedAt, nowSec / 60) {
+        "saved ${savedAgo(item.savedAt, nowSec)}"
     }
 
     Surface(
@@ -463,21 +470,33 @@ private fun SavedCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
                 color = if (read) colors.onSurfaceVariant.copy(alpha = 0.72f) else colors.onSurface,
-                maxLines = 2,
+                maxLines = cardTitleMaxLines(fontScale),
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = meta,
-                modifier = Modifier.padding(end = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = siteText,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = " · $savedTimeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant.copy(alpha = if (read) 0.65f else 1f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val metric = when {
-                    hn -> "${TrendingCore.fmtCompact(story.score)} pts"
-                    gh -> "${TrendingCore.fmtCompact(story.score)} stars"
+                    hn -> formatPoints(story.score)
+                    gh -> formatStars(story.score)
                     story.score > 0 -> "${TrendingCore.fmtCompact(story.score)} views"
                     else -> ""
                 }

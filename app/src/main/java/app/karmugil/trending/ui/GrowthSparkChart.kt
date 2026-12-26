@@ -36,6 +36,7 @@ import app.karmugil.trending.core.TrendingCore
 import app.karmugil.trending.logic.ChartStyle
 import app.karmugil.trending.logic.GrowthSeries
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.compactMeasuredGrowth
 import app.karmugil.trending.logic.dotColumnHeights
 import app.karmugil.trending.logic.growthSeries
 
@@ -82,23 +83,21 @@ internal fun StoryGrowthSpark(
 
 /**
  * Compact 56 x 24 dp dot-matrix spark for compact story cards.
- * Drawn only when [story] has meaningful growth.
+ * Drawn ONLY when [story] has real recorded snapshot history with enough points
+ * to form a shape (never synthetic estimates).
  */
 @Composable
 internal fun CompactDotSpark(
     story: Story,
-    allowEstimate: Boolean,
     nowSec: Long,
     color: Color,
     modifier: Modifier = Modifier,
 ) {
     val series = remember(
-        story.id, story.spark, story.sparkline, story.score, story.extra,
-        story.meta, story.heat, story.flags, story.t, nowSec / 60, allowEstimate,
+        story.id, story.spark, story.score, story.t, nowSec / 60,
     ) {
-        growthSeries(story, nowSec, allowEstimate)
-    }
-    if (series.cumulative.size < 2 || !series.delta.isFinite() || series.delta < 1f) return
+        compactMeasuredGrowth(story, nowSec)
+    } ?: return
 
     val sampled = remember(series) { downsampleSeries(series, maxCols = 10) }
     val colors = MaterialTheme.colorScheme
@@ -251,8 +250,10 @@ internal fun GrowthSparkChart(
             else -> "+${TrendingCore.fmtCompact(series.cumulative.last().toDouble())}"
         }
     }
-    val spikeColor = MaterialTheme.colorScheme.error
-    val axisColor = color.copy(alpha = 0.55f)
+    val estimateDim = if (series.measured) 1f else 0.48f
+    val drawColor = color.copy(alpha = color.alpha * estimateDim)
+    val spikeColor = MaterialTheme.colorScheme.error.copy(alpha = estimateDim)
+    val axisColor = drawColor.copy(alpha = 0.55f)
 
     Column(
         modifier.semantics {
@@ -304,7 +305,7 @@ internal fun GrowthSparkChart(
                 for (frac in listOf(0.25f, 0.5f, 0.75f)) {
                     val y = padTop + chartH * (1f - frac)
                     drawLine(
-                        color = color.copy(alpha = 0.10f),
+                        color = drawColor.copy(alpha = 0.10f),
                         start = Offset(padX, y),
                         end = Offset(size.width - padX, y),
                         strokeWidth = 1.dp.toPx(),
@@ -319,7 +320,7 @@ internal fun GrowthSparkChart(
                     val barH = (size.height - padBottom - top).coerceAtLeast(1.dp.toPx())
                     val left = xCenter - barW / 2f
                     val isSpike = spikes.getOrElse(i) { false }
-                    val fill = if (isSpike) spikeColor.copy(alpha = 0.78f) else color.copy(alpha = 0.28f + 0.35f * (rate / maxRate))
+                    val fill = if (isSpike) spikeColor.copy(alpha = 0.78f * estimateDim) else drawColor.copy(alpha = (0.28f + 0.35f * (rate / maxRate)) * estimateDim)
                     drawRoundRect(
                         color = fill,
                         topLeft = Offset(left, top),
@@ -344,14 +345,14 @@ internal fun GrowthSparkChart(
                 drawPath(
                     fill,
                     brush = Brush.verticalGradient(
-                        colors = listOf(color.copy(alpha = 0.20f), color.copy(alpha = 0.02f)),
+                        colors = listOf(drawColor.copy(alpha = 0.20f * estimateDim), drawColor.copy(alpha = 0.02f * estimateDim)),
                         startY = padTop,
                         endY = size.height,
                     ),
                 )
                 drawPath(
                     line,
-                    color = color.copy(alpha = 0.95f),
+                    color = drawColor.copy(alpha = 0.95f * estimateDim),
                     style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
 
@@ -365,7 +366,7 @@ internal fun GrowthSparkChart(
                         else -> 1.3.dp.toPx()
                     }
                     drawCircle(
-                        color = if (isSpike) spikeColor else color.copy(alpha = if (i == n - 1) 1f else 0.55f),
+                        color = if (isSpike) spikeColor else drawColor.copy(alpha = (if (i == n - 1) 1f else 0.55f) * estimateDim),
                         radius = r,
                         center = Offset(x, y),
                     )
@@ -381,7 +382,7 @@ internal fun GrowthSparkChart(
                     deltaText,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = color,
+                    color = drawColor,
                     maxLines = 1,
                 )
                 when {
@@ -436,7 +437,7 @@ private fun sparkTimeStartLabel(
             else -> "${hours}h"
         }
     }
-    if (story.id.startsWith("gh:trending:")) {
+    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
         return when (hours) {
             24 -> "month"
             6 -> "week"
@@ -463,7 +464,7 @@ private fun sparkTimeMidLabel(
             else -> ""
         }
     }
-    if (story.id.startsWith("gh:trending:")) {
+    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
         return when (hours) {
             24 -> "~2w"
             6 -> "~3d"

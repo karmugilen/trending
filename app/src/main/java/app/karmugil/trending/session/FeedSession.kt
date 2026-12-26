@@ -32,6 +32,7 @@ import app.karmugil.trending.logic.Topic
 import app.karmugil.trending.logic.filterFeed
 import app.karmugil.trending.logic.filterWorldFeed
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.plainTroubleMessage
 import app.karmugil.trending.notify.AlertCenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -534,10 +535,8 @@ class FeedSession(
                 throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
-                val msg = when {
-                    e is HttpStatusException -> "Trendshift returned HTTP ${e.code}."
-                    else -> e.message?.takeIf { it.isNotBlank() } ?: "Could not load Trendshift."
-                }
+                val status = e as? HttpStatusException
+                val msg = plainTroubleMessage("Trendshift", status?.code, status?.retryAfterSec)
                 render(loading = false, trouble = msg, older = false)
             }
         }
@@ -570,10 +569,8 @@ class FeedSession(
                 throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
-                val msg = when {
-                    e is HttpStatusException -> "Wikipedia is unavailable (HTTP ${e.code})."
-                    else -> "Could not reach Wikipedia. Check your connection."
-                }
+                val status = e as? HttpStatusException
+                val msg = plainTroubleMessage("Wikipedia", status?.code, status?.retryAfterSec)
                 render(loading = false, trouble = msg, older = false)
             }
         }
@@ -768,14 +765,8 @@ class FeedSession(
 
     private fun troubleFor(source: Source, e: Exception): String {
         val status = e as? HttpStatusException
-        val base = TrendingCore.troubleMessage(source, status?.code)
-        val wait = status?.retryAfterSec
-        val limited = status?.code == 403 || status?.code == 429
-        if (wait != null && wait in 1..3600 && limited && "in a minute" in base) {
-            val whenText = if (wait < 90) "$wait seconds" else "${(wait + 59) / 60} minutes"
-            return base.replace("in a minute", "in $whenText")
-        }
-        return if (wait != null && wait in 1..3600 && "Try again" !in base) "$base Try again in ${wait}s." else base
+        val name = if (source == Source.HN) "Hacker News" else "GitHub"
+        return plainTroubleMessage(name, status?.code, status?.retryAfterSec)
     }
 
     private fun rankSpikesWords(topics: List<Topic>): List<SpikesWordTrend> {

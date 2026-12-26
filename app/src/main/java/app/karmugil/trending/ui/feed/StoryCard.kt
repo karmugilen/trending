@@ -86,7 +86,12 @@ import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.StoryBadge
+import app.karmugil.trending.logic.cardTitleMaxLines
+import app.karmugil.trending.logic.formatPoints
+import app.karmugil.trending.logic.formatStars
+import app.karmugil.trending.logic.hasPeriodStarGain
 import app.karmugil.trending.logic.isCriticalStory
+import app.karmugil.trending.logic.repoDescriptionLine
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
 import app.karmugil.trending.ui.AppIcons
@@ -136,12 +141,14 @@ internal fun StoryCard(
         if (highlight) bringIntoView.bringIntoView()
     }
 
-    val hn = remember(story.id, ui.spikes, ui.source) {
-        if (ui.spikes) !story.id.startsWith("gh:") else ui.source == Source.HN
+    val hn = remember(story.id, ui.spikes, ui.source, ui.feedId) {
+        when {
+            story.id.startsWith("ts:") -> false
+            ui.spikes -> !story.id.startsWith("gh:")
+            else -> ui.source == Source.HN && !ui.feedId.isTrendshift
+        }
     }
-    val isOfficialStory = remember(story.id, ui.spikes, ui.source, ui.ghOfficial) {
-        story.id.startsWith("gh:trending:") || (!ui.spikes && ui.source == Source.GH && ui.ghOfficial)
-    }
+    val hasPeriodGain = remember(story.id) { hasPeriodStarGain(story) }
     val spikeSourceLabel = remember(story.id, ui.spikes) {
         spikeSourceLabelFor(story, ui.spikes)
     }
@@ -373,7 +380,6 @@ internal fun StoryCard(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .then(if (compact) Modifier.heightIn(min = 76.dp) else Modifier)
                     .clip(shape)
                     .drawBehind {
                         if (barBaseColor != Color.Transparent) {
@@ -416,7 +422,7 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
-                        isOfficialStory = isOfficialStory,
+                        hasPeriodGain = hasPeriodGain,
                         spikeSourceLabel = spikeSourceLabel,
                         badges = badges,
                         pulseState = pulseState,
@@ -425,8 +431,9 @@ internal fun StoryCard(
                         faded = faded,
                         accent = accent,
                         chartStyle = chartStyle,
-                        chartMethod = chartMethod,
+                        titleMaxLines = cardTitleMaxLines(density.fontScale),
                         onOpenComments = { onOpen(story.talk, story.id) },
+                        onLongPress = onLongPress,
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -434,7 +441,7 @@ internal fun StoryCard(
                         story = story,
                         ui = ui,
                         hn = hn,
-                        isOfficialStory = isOfficialStory,
+                        hasPeriodGain = hasPeriodGain,
                         badges = badges,
                         pulseState = pulseState,
                         read = read,
@@ -444,6 +451,7 @@ internal fun StoryCard(
                         chartStyle = chartStyle,
                         chartMethod = chartMethod,
                         onOpenComments = { onOpen(story.talk, story.id) },
+                        onLongPress = onLongPress,
                         onToggleSaved = onToggleSaved,
                         modifier = Modifier.weight(1f),
                     )
@@ -458,7 +466,7 @@ private fun CompactCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
-    isOfficialStory: Boolean,
+    hasPeriodGain: Boolean,
     spikeSourceLabel: String?,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
@@ -467,34 +475,39 @@ private fun CompactCardBody(
     faded: Color,
     accent: Color,
     chartStyle: ChartStyle,
-    chartMethod: ChartMethod,
+    titleMaxLines: Int,
     onOpenComments: () -> Unit,
+    onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val compactMeta = remember(
-        story.domain, story.meta, story.t, story.score, story.extra, story.heat,
-        hn, isOfficialStory, spikeSourceLabel, ui.nowSec / 60, ui.mode,
+    val siteText = remember(story.domain, story.meta, hn, spikeSourceLabel) {
+        if (hn) {
+            story.domain.ifEmpty { spikeSourceLabel ?: "HN" }
+        } else {
+            story.meta.ifEmpty { spikeSourceLabel ?: "github.com" }
+        }
+    }
+    val statsText = remember(
+        story.t, story.score, story.extra, story.heat,
+        hn, hasPeriodGain, ui.nowSec / 60, ui.mode,
     ) {
         buildList {
+            if (story.t > 0 && !story.id.startsWith("ts:")) add(shortAge(story.t, ui.nowSec))
             if (hn) {
-                val site = story.domain.ifEmpty { spikeSourceLabel ?: "HN" }
-                add(site)
-            } else {
-                add(story.meta.ifEmpty { spikeSourceLabel ?: "github.com" })
-            }
-            if (story.t > 0) add(shortAge(story.t, ui.nowSec))
-            if (hn) {
-                add("${TrendingCore.fmtCompact(story.score)} pts")
+                add(formatPoints(story.score))
             } else {
                 add("${TrendingCore.fmtCompact(story.score)}★")
-                if (isOfficialStory && story.extra > 0) {
+                if (hasPeriodGain && story.extra >= 1.0) {
                     add("+${TrendingCore.fmtCompact(story.extra)}")
-                } else if (story.heat >= 1 && (ui.mode == Mode.RISING || story.has(Flags.RISING))) {
+                } else if (story.heat >= 1 && (ui.mode == Mode.RISING || story.has(Flags.RISING)) && !hasPeriodGain) {
                     add("${TrendingCore.fmtCompact(story.heat)}/h")
                 }
             }
         }.joinToString(" · ")
+    }
+    val repoDesc = remember(story.blurb, hn) {
+        if (!hn) repoDescriptionLine(story) else ""
     }
 
     Row(
@@ -504,16 +517,25 @@ private fun CompactCardBody(
     ) {
         Column(
             Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 story.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
                 color = if (read) faded else colors.onSurface,
-                maxLines = 2,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (repoDesc.isNotEmpty()) {
+                Text(
+                    repoDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (read) faded else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             val badge = if (!read) badges.firstOrNull() else null
             if (badge != null) {
                 BadgePill(badge = badge, pulseState = pulseState)
@@ -523,14 +545,31 @@ private fun CompactCardBody(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    compactMeta,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = faded,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                // Site/language shortens first so age and points stay visible even at font scale 1.5.
+                Row(
                     modifier = Modifier.weight(1f, fill = false),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (siteText.isNotEmpty()) {
+                        Text(
+                            siteText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = faded,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (statsText.isNotEmpty()) {
+                        Text(
+                            text = if (siteText.isNotEmpty()) " · $statsText" else statsText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = faded,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
                 if (hn && story.talk.isNotEmpty()) {
                     val comments = story.extra.toInt()
                     val commentText = if (comments > 0) "$comments" else "0"
@@ -539,6 +578,7 @@ private fun CompactCardBody(
                         tint = faded,
                         contentDescription = if (comments == 1) "1 comment, open" else "$comments comments, open",
                         onClick = onOpenComments,
+                        onLongPress = onLongPress,
                     )
                 }
                 if (saved) {
@@ -555,7 +595,6 @@ private fun CompactCardBody(
         if (chartStyle != ChartStyle.OFF) {
             CompactDotSpark(
                 story = story,
-                allowEstimate = chartMethod.allowEstimate,
                 nowSec = ui.nowSec,
                 color = if (read) faded else accent,
             )
@@ -569,7 +608,7 @@ private fun ComfortableCardBody(
     story: Story,
     ui: TrendingUi,
     hn: Boolean,
-    isOfficialStory: Boolean,
+    hasPeriodGain: Boolean,
     badges: List<StoryBadge>,
     pulseState: State<Float>?,
     read: Boolean,
@@ -579,6 +618,7 @@ private fun ComfortableCardBody(
     chartStyle: ChartStyle,
     chartMethod: ChartMethod,
     onOpenComments: () -> Unit,
+    onLongPress: () -> Unit,
     onToggleSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -663,7 +703,7 @@ private fun ComfortableCardBody(
         ) {
             StatChip(
                 icon = if (hn) AppIcons.ArrowUp else Icons.Filled.Star,
-                text = "${TrendingCore.fmtCompact(story.score)} ${if (hn) "pts" else "stars"}",
+                text = if (hn) formatPoints(story.score) else formatStars(story.score),
                 tint = accent,
             )
             if (hn && story.talk.isNotEmpty()) {
@@ -674,9 +714,10 @@ private fun ComfortableCardBody(
                     tint = if (read) faded else colors.onSurfaceVariant,
                     contentDescription = "Open comments, $label",
                     onClick = onOpenComments,
+                    onLongPress = onLongPress,
                 )
             } else if (!hn && story.extra > 0) {
-                if (isOfficialStory) {
+                if (hasPeriodGain) {
                     StatChip(
                         icon = AppIcons.TrendingUp,
                         text = "+${TrendingCore.fmtCompact(story.extra)}",
@@ -737,18 +778,21 @@ private fun ComfortableCardBody(
 
 /**
  * Tappable comments target whose interactive hit area is at least 48 x 48 dp
- * without inflating the card height.
+ * without inflating the card height. Only taps open comments; long press opens
+ * the story sheet just like long-pressing anywhere else on the card.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CompactCommentAction(
+internal fun CompactCommentAction(
     text: String,
     tint: Color,
     contentDescription: String,
     onClick: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val minTouchPx = with(density) { 48.dp.roundToPx() }
-    val slotHeightPx = with(density) { 20.sp.roundToPx() }
+    val slotHeightPx = with(density) { 18.sp.roundToPx() }
     Box(
         modifier = Modifier
             .layout { measurable, constraints ->
@@ -759,18 +803,20 @@ private fun CompactCommentAction(
                 val placeable = measurable.measure(expanded)
                 val reportedH = slotHeightPx.coerceAtMost(placeable.height).coerceAtLeast(1)
                 layout(placeable.width, reportedH) {
-                    placeable.placeRelative(0, reportedH - placeable.height)
+                    placeable.placeRelative(0, (reportedH - placeable.height) / 2)
                 }
             }
             .clip(RoundedCornerShape(8.dp))
-            .clickable(
+            .combinedClickable(
                 role = Role.Button,
                 onClickLabel = "Open comments",
                 onClick = onClick,
+                onLongClick = onLongPress,
+                onLongClickLabel = if (onLongPress != null) "More options" else null,
             )
             .semantics { this.contentDescription = contentDescription }
             .padding(horizontal = 4.dp, vertical = 2.dp),
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

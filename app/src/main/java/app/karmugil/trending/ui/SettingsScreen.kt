@@ -312,8 +312,8 @@ fun SettingsScreen(
                             icon = AppIcons.TrendingUp,
                             title = "Chart data",
                             subtitle = when (settings.chartMethod) {
-                                ChartMethod.ESTIMATE -> "Real history when available, otherwise estimate"
-                                ChartMethod.MEASURED -> "Only real recorded history"
+                                ChartMethod.ESTIMATE -> "Compact cards show real history only. Comfortable cards estimate when history is short, marked \"est.\""
+                                ChartMethod.MEASURED -> "Real recorded history only on all cards. Stories without enough history show no chart."
                             },
                             enabled = settings.chartStyle != ChartStyle.OFF,
                         ) {

@@ -3,9 +3,9 @@
 ## Unreleased
 
 ### Features
-- Android: **Dot redesign** — dot-matrix growth charts (now the default, with a one-time upgrade from Bars), `DotRadar` catch-up header, `DotProgress` read bar, `DotSkeleton` loading cards, calm `DotLandscape` empty/welcome scenes, and a Reduce motion setting.
+- Android: **Dot redesign** — dot-matrix growth charts (now the default, with a one-time upgrade from Bars; compact cards only show real recorded snapshot curves while comfortable cards dim estimates and label them `est.`), `DotRadar` catch-up header, `DotProgress` read bar, `DotSkeleton` loading cards, calm `DotLandscape` empty/welcome scenes, and a Reduce motion setting.
 - Android: **Bottom navigation** (Feed, Radar, Saved, Settings) with a dot-row active indicator, unread count badge on Radar, tap-Feed-to-scroll-top, preserved tab scroll/state, and a side rail on screens 700dp and wider.
-- Android: **Feed redesign** — compact story cards, filter sheet, card swipe actions, folded Movers chart, and mute word or site right from the story long-press sheet.
+- Android: **Feed redesign** — compact story cards (with single-line repo descriptions on Trending/Shift, 3-line titles and site-first truncation at large font scales, and proper long-press over comments), filter sheet (holding provenance notes), card swipe actions, folded Movers chart (showing only real period gains for the active feed and hiding when no item has a meaningful real gain), calm cached-offline banners with plain connection messages across all sources, and mute word or site right from the story long-press sheet.
 - Android: **Radar catch-up page** — short `DotRadar` header that animates only while loading, `DotProgress` read counter, tighter cards, calm all-caught-up dot scene, and automatic refresh when returning to stale data.
 - Android: **Saved reading list** — search, sort (newest saved, oldest saved, most points), All / Unread / HN / GitHub filters using read marks, swipe-to-remove with Undo, and header count.
 - Android: **Settings & JSON Backup/Restore** — reorganized into Look, Feeds, Alerts, Interests and mutes, Data, and About; manage muted words/sites with duplicate detection; back up and restore settings, interests, mutes, stack, saved stories, and read marks through the system file picker (validated, 10 MB cap, merges saved & read marks by id).

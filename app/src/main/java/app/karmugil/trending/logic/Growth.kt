@@ -53,15 +53,32 @@ data class GrowthSeries(
 }
 
 /**
+ * Compact story cards draw a dot spark only when real recorded snapshots exist
+ * with at least 3 samples and meaningful variation (never synthetic estimates).
+ */
+fun compactMeasuredGrowth(story: Story, nowSec: Long): GrowthSeries? {
+    if (story.spark.size < 3) return null
+    val series = growthSeries(story, nowSec, allowEstimate = false)
+    if (!series.measured || series.cumulative.size < 3) return null
+    if (!series.delta.isFinite() || series.delta < 1f) return null
+    val lo = series.cumulative.minOrNull() ?: return null
+    val hi = series.cumulative.maxOrNull() ?: return null
+    if (hi - lo < 1f) return null
+    return series
+}
+
+/**
  * Prefer real spark history from on-device score snapshots (Rust [Story.spark]);
  * otherwise estimate when score/heat/period gain is meaningful and [allowEstimate]
  * is true ([ChartMethod.ESTIMATE]). Spikes keeps estimates until history builds up.
  */
 fun growthSeries(story: Story, nowSec: Long, allowEstimate: Boolean = true): GrowthSeries {
-    if (story.id.startsWith("gh:trending:")) {
+    if (story.id.startsWith("gh:trending:") || story.id.startsWith("ts:")) {
         if (!allowEstimate) return GrowthSeries.EMPTY
-        // Need period stars or total stars to draw anything useful.
-        if (story.extra < 1.0 && story.score < 1.0 && story.heat < 1.0) {
+        // Period-based feeds (GH Trending HTML / Trendshift) chart period star gain, never total stars.
+        if (story.id.startsWith("ts:")) {
+            if (!story.extra.isFinite() || story.extra < 1.0) return GrowthSeries.EMPTY
+        } else if (story.extra < 1.0 && story.score < 1.0 && story.heat < 1.0) {
             return GrowthSeries.EMPTY
         }
         return trendingGrowthSeries(story)
@@ -164,6 +181,7 @@ private fun trendingGrowthSeries(story: Story): GrowthSeries {
     val total = story.score.toFloat().coerceAtLeast(0f)
     val gain = when {
         period > 0f -> period
+        story.id.startsWith("ts:") -> 0f
         total > 0f -> total.coerceAtMost(500f)
         else -> 0f
     }

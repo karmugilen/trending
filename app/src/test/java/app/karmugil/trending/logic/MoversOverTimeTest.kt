@@ -469,4 +469,125 @@ class MoversOverTimeTest {
         assertEquals(Mode.RISING, chart.mode)
         assertEquals(listOf("hn:fast"), chart.series.map { it.id })
     }
+
+    @Test
+    fun buildRealMovers_neverCountsTotalStarsAsGrowth_andPicksLargestPeriodGain() {
+        // Search-backed repo with huge total stars + forks but no snapshots must NOT show +505k.
+        val publicApis = story(
+            id = "gh:999",
+            title = "public-apis/public-apis",
+            score = 505_000.0,
+            extra = 57_000.0,
+            heat = 500.0,
+            spark = emptyList(),
+        )
+        val smallGain = story(
+            id = "gh:100",
+            title = "owner/small",
+            score = 800.0,
+            spark = listOf(760.0, 800.0),
+        )
+        val bigGain = story(
+            id = "gh:200",
+            title = "owner/big-gain",
+            score = 1_200.0,
+            spark = listOf(900.0, 1_200.0),
+        )
+
+        val chart = buildRealMovers(
+            stories = listOf(publicApis, smallGain, bigGain),
+            samplesById = emptyMap(),
+            nowSec = now,
+            windowSec = windowSec,
+        )
+
+        assertEquals(listOf("gh:200", "gh:100"), chart.series.map { it.id })
+        assertEquals(300.0, chart.series[0].delta, 0.01)
+        assertEquals(40.0, chart.series[1].delta, 0.01)
+        assertTrue(chart.series.all { it.measured })
+    }
+
+    @Test
+    fun buildRealMovers_shiftUsesPeriodStarGainNotTotalStars() {
+        val hugeTotalSmallGain = story(
+            id = "ts:1:1",
+            title = "org/huge",
+            score = 28_000.0,
+            extra = 120.0,
+        )
+        val smallerTotalHugeGain = story(
+            id = "ts:1:2",
+            title = "org/rocket",
+            score = 4_500.0,
+            extra = 1_450.0,
+        )
+
+        val chart = buildRealMovers(
+            stories = listOf(hugeTotalSmallGain, smallerTotalHugeGain),
+            samplesById = emptyMap(),
+            nowSec = now,
+            windowSec = 86_400L,
+            deltaMode = true,
+        )
+
+        assertEquals(listOf("ts:1:2", "ts:1:1"), chart.series.map { it.id })
+        assertEquals(1_450.0, chart.series[0].delta, 0.5)
+        assertEquals(120.0, chart.series[1].delta, 0.5)
+        assertTrue(chart.series.all { it.measured })
+    }
+
+    @Test
+    fun buildRealMovers_hidesWhenAllEstimatedOrTinyGains() {
+        val brandNew = (1..5).map { i ->
+            story(id = "hn:$i", score = 1.0, heat = 1.0, spark = emptyList(), t = now - 60L)
+        }
+        val emptyNew = buildRealMovers(
+            stories = brandNew,
+            samplesById = emptyMap(),
+            nowSec = now,
+            windowSec = 3_600L,
+            mode = Mode.NEW,
+        )
+        assertTrue(emptyNew.series.isEmpty())
+
+        val tinyGain = story(id = "hn:tiny", score = 3.0, spark = listOf(1.0, 3.0))
+        val emptyTiny = buildRealMovers(
+            stories = listOf(tinyGain),
+            samplesById = emptyMap(),
+            nowSec = now,
+            windowSec = 3_600L,
+        )
+        assertTrue(emptyTiny.series.isEmpty())
+    }
+
+    @Test
+    fun moversAxisSpec_followsActiveFeedWithoutLeakingHnMode() {
+        val shiftToday = moversAxisSpec(FeedId.TRENDSHIFT, mode = Mode.NEW, hours = 1)
+        assertEquals("Gainers today", shiftToday.title)
+        assertEquals("today → now", shiftToday.windowSubtitle)
+        assertEquals("24h", shiftToday.startLabel)
+        assertEquals("12h", shiftToday.midLabel)
+        assertEquals(86_400L, shiftToday.windowSec)
+
+        val shiftWeek = moversAxisSpec(FeedId.TRENDSHIFT, mode = Mode.NEW, hours = 6)
+        assertEquals("Gainers this week", shiftWeek.title)
+        assertEquals("7d → now", shiftWeek.windowSubtitle)
+        assertEquals("7d", shiftWeek.startLabel)
+
+        val trendingMonth = moversAxisSpec(FeedId.GH_TRENDING, mode = Mode.HOT, hours = 24)
+        assertEquals("Gainers this month", trendingMonth.title)
+        assertEquals("30d → now", trendingMonth.windowSubtitle)
+        assertEquals("30d", trendingMonth.startLabel)
+
+        val spikes12 = moversAxisSpec(FeedId.SPIKES, mode = Mode.NEW, hours = 1, spikesCreatedWithin = 12)
+        assertEquals("Spikes over time", spikes12.title)
+        assertEquals("12h → now", spikes12.windowSubtitle)
+        assertEquals("12h", spikes12.startLabel)
+        assertEquals("6h", spikes12.midLabel)
+
+        val hn1h = moversAxisSpec(FeedId.HN, mode = Mode.NEW, hours = 1)
+        assertEquals("New over time", hn1h.title)
+        assertEquals("1h → now", hn1h.windowSubtitle)
+        assertEquals("30m", hn1h.midLabel)
+    }
 }

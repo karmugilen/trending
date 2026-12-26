@@ -18,6 +18,8 @@ import app.karmugil.trending.logic.Alert
 import app.karmugil.trending.logic.AlertKind
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
+import app.karmugil.trending.logic.formatPointsLong
+import app.karmugil.trending.logic.formatStars
 
 object Notifier {
     const val EXTRA_STORY_ID = "story_id"
@@ -58,9 +60,8 @@ object Notifier {
         for ((kind, group) in alerts.groupBy { it.kind }) {
             val delivered = mutableListOf<Alert>()
             for (alert in group) {
-                val score = TrendingCore.fmtCompact(alert.score)
                 val stats = listOf(
-                    if (alert.source == Source.HN) "$score points" else "$score stars",
+                    if (alert.source == Source.HN) formatPointsLong(alert.score) else formatStars(alert.score),
                     "${TrendingCore.fmtCompact(alert.heat)} per hour",
                     TrendingCore.fmtAgo(alert.t, now),
                 ).joinToString(" · ")

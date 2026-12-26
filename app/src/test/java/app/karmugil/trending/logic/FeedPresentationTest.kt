@@ -262,41 +262,55 @@ class FeedPresentationTest {
     }
 
     @Test
-    fun collapsedMoversPreviewAvoidsDbWhenMeasuredOnlyAndNoSpark() {
+    fun collapsedMoversPreviewUsesRealGainOnlyAndPicksLargest() {
         val now = 1_700_010_000L
         val noSpark = story(id = "hn:10", title = "Fast SQLite", score = 200.0, heat = 80.0, t = now - 3600L)
+        // Purely estimated story without snapshots hides Movers.
         assertNull(
             collapsedMoversPreview(
                 stories = listOf(noSpark),
                 mode = Mode.RISING,
                 nowSec = now,
                 windowSec = 21_600L,
-                allowEstimate = false,
             ),
         )
 
-        val estimated = collapsedMoversPreview(
-            stories = listOf(noSpark),
-            mode = Mode.RISING,
-            nowSec = now,
-            windowSec = 21_600L,
-            allowEstimate = true,
+        // Search-backed repo with huge total stars but no snapshots is never counted as growth.
+        val hugeTotal = story(id = "gh:505", title = "public-apis/public-apis", score = 505_000.0, extra = 57_000.0)
+        assertNull(
+            collapsedMoversPreview(
+                stories = listOf(hugeTotal),
+                mode = Mode.HOT,
+                nowSec = now,
+                windowSec = 86_400L,
+            ),
         )
-        assertNotNull(estimated)
-        assertEquals("Fast SQLite", estimated!!.title)
-        assertTrue(estimated.delta >= 1.0)
 
-        val withSpark = noSpark.copy(spark = listOf(10.0, 60.0, 200.0))
+        // Picks the story with the largest real gain from spark snapshots.
+        val smaller = noSpark.copy(id = "hn:11", title = "Smaller", spark = listOf(10.0, 50.0))
+        val larger = noSpark.copy(id = "hn:12", title = "Fast SQLite", spark = listOf(10.0, 60.0, 200.0))
         val measured = collapsedMoversPreview(
-            stories = listOf(withSpark),
-            mode = Mode.RISING,
+            stories = listOf(hugeTotal, smaller, larger),
+            mode = Mode.HOT,
             nowSec = now,
             windowSec = 21_600L,
-            allowEstimate = false,
         )
         assertNotNull(measured)
         assertEquals("Fast SQLite", measured!!.title)
         assertEquals(190.0, measured.delta, 0.01)
+
+        // Trendshift uses real period star gain (extra), not total stars (score).
+        val shiftA = story(id = "ts:1:1", title = "org/huge", score = 28_000.0, extra = 110.0)
+        val shiftB = story(id = "ts:1:2", title = "org/fast", score = 2_000.0, extra = 890.0)
+        val shiftTop = collapsedMoversPreview(
+            stories = listOf(shiftA, shiftB),
+            mode = Mode.NEW,
+            nowSec = now,
+            windowSec = 86_400L,
+        )
+        assertNotNull(shiftTop)
+        assertEquals("org/fast", shiftTop!!.title)
+        assertEquals(890.0, shiftTop.delta, 0.5)
     }
 
     @Test
@@ -391,5 +405,58 @@ class FeedPresentationTest {
         )
         assertEquals("≤6h · Trending", spikesTrending.text)
         assertEquals(1, spikesTrending.activeFilterCount)
+    }
+
+    @Test
+    fun cardTitleMaxLines_allowsThreeLinesAtLargeFontScales() {
+        assertEquals(2, cardTitleMaxLines(1.0f))
+        assertEquals(2, cardTitleMaxLines(1.25f))
+        assertEquals(3, cardTitleMaxLines(1.3f))
+        assertEquals(3, cardTitleMaxLines(1.5f))
+    }
+
+    @Test
+    fun formatPointsAndStars_usesSingularForOne() {
+        assertEquals("1 pt", formatPoints(1.0))
+        assertEquals("0 pts", formatPoints(0.0))
+        assertEquals("2 pts", formatPoints(2.0))
+        assertEquals("1.2k pts", formatPoints(1200.0))
+
+        assertEquals("1 point", formatPointsLong(1.0))
+        assertEquals("42 points", formatPointsLong(42.0))
+
+        assertEquals("1 star", formatStars(1.0))
+        assertEquals("5 stars", formatStars(5.0))
+    }
+
+    @Test
+    fun repoDescriptionLine_returnsCleanSingleLine() {
+        val withTags = story(id = "ts:1:5").copy(blurb = "Fast HTTP server\nRust · Networking")
+        assertEquals("Fast HTTP server", repoDescriptionLine(withTags))
+        assertEquals("", repoDescriptionLine(story(id = "gh:5")))
+    }
+
+    @Test
+    fun plainTroubleMessage_isPlainAndConsistentAcrossAllSources() {
+        assertEquals(
+            "Couldn't reach Trendshift. Check your connection.",
+            plainTroubleMessage("Trendshift", httpCode = null),
+        )
+        assertEquals(
+            "Couldn't reach Wikipedia. Check your connection.",
+            plainTroubleMessage("Wikipedia", httpCode = null),
+        )
+        assertEquals(
+            "Couldn't reach Hacker News. Check your connection.",
+            plainTroubleMessage("Hacker News", httpCode = null),
+        )
+        assertEquals(
+            "GitHub is limiting requests. Try again in 45 seconds.",
+            plainTroubleMessage("GitHub", httpCode = 403, retryAfterSec = 45L),
+        )
+        assertEquals(
+            "Trendshift is having trouble right now (error 503).",
+            plainTroubleMessage("Trendshift", httpCode = 503),
+        )
     }
 }
