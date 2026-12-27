@@ -201,7 +201,14 @@ fun filterFeed(
     seen: Set<String> = emptySet(),
 ): Feed {
     val rules = MuteRules.of(muted)
-    if (rules.isEmpty) return feed
+    if (rules.isEmpty) {
+        // Nothing muted, but the caller may have fetched more rows than one page.
+        val page = feed.shown.take(limit.coerceAtLeast(1))
+        // Past the core's own cap there is nothing left to load.
+        val matching = if (limit > feed.shown.size) feed.shown.size else feed.matching
+        if (page.size == feed.shown.size && matching == feed.matching) return feed
+        return feed.copy(shown = page, matching = matching)
+    }
     val visible = ArrayList<Story>(feed.shown.size)
     var dropSec = 0
     var dropInt = 0

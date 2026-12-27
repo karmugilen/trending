@@ -206,6 +206,34 @@ class MuteTest {
     }
 
     @Test
+    fun filterFeed_withoutMutesStillShowsOnePageAtATime() {
+        val fetched = (1..10).map { i ->
+            story(id = "hn:$i", title = if (i <= 3) "AI #$i" else "Systems #$i")
+        }
+        val feed = Feed(
+            hotBars = emptyList(),
+            newBars = emptyList(),
+            shown = fetched,
+            peak = 50.0,
+            peakHeat = 10.0,
+            total = 500L,
+            fetched = 1_700_000_000L,
+            stale = false,
+            hidden = 0,
+            matching = 25, // core had more rows than fetched
+            derived = false,
+        )
+
+        // First page of 5 still has unmuted items left from the fetched pool.
+        val first = filterFeed(feed, emptyList(), limit = 2)
+        assertEquals(2, first.shown.size)
+        assertEquals(feed.matching, first.matching)
+        val exhausted = filterFeed(feed, emptyList(), limit = feed.shown.size + 1)
+        assertEquals(feed.shown.size, exhausted.shown.size)
+        assertEquals(exhausted.shown.size, exhausted.matching)
+    }
+
+    @Test
     fun filterBriefing_removesMutedFromAllSections() {
         val keep = story(id = "hn:1", title = "SQLite 4")
         val drop = story(id = "hn:2", title = "AI wrapper", domain = "spam.io")

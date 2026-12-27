@@ -25,6 +25,10 @@ object Notifier {
     const val EXTRA_STORY_ID = "story_id"
     const val EXTRA_OPEN_URL = "open_url"
 
+    private const val CHANNEL_DIGEST = "digest"
+    private const val CHANNEL_SECURITY = "security_quiet"
+    private const val DIGEST_ID = 41
+    private const val DIGEST_TIMEOUT_MS = 12 * 3600 * 1000L
     private const val COLOR = 0xFFE68E0D.toInt()
     private const val INTENT_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
@@ -32,16 +36,15 @@ object Notifier {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannels(
             listOf(
-                NotificationChannel("breaking", "Rising fast", NotificationManager.IMPORTANCE_HIGH),
-                NotificationChannel("security", "Security alerts", NotificationManager.IMPORTANCE_HIGH),
-                NotificationChannel("interests", "Your interests", NotificationManager.IMPORTANCE_DEFAULT),
+                // Quiet: no sound and no pop-up over other apps.
+                NotificationChannel(CHANNEL_DIGEST, "Trending digest", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_SECURITY, "Security alerts", NotificationManager.IMPORTANCE_DEFAULT),
             ),
         )
-        // Older builds registered a daily-brief channel; drop it.
-        manager.deleteNotificationChannel("daily_brief")
+        // Channels from older builds popped up once per story; deleting one also clears its notifications.
+        listOf("daily_brief", "breaking", "security", "interests").forEach(manager::deleteNotificationChannel)
     }
 
-    /** Returns the number of alert notifications submitted, excluding summaries. */
     /** True when the app may show notifications right now. */
     fun canPost(context: Context): Boolean {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
@@ -50,68 +53,72 @@ object Notifier {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun post(context: Context, alerts: List<Alert>, suppressed: Int): Int {
-        val manager = NotificationManagerCompat.from(context)
-        if (!canPost(context) || alerts.isEmpty()) return 0
+    /** One notification per security alert. Returns how many were shown. */
+    fun postSecurity(context: Context, alerts: List<Alert>): Int {
+        if (alerts.isEmpty() || !canPost(context)) return 0
         createChannels(context)
-
         val now = System.currentTimeMillis() / 1000
-        var posted = 0
-        for ((kind, group) in alerts.groupBy { it.kind }) {
-            val delivered = mutableListOf<Alert>()
-            for (alert in group) {
-                val stats = listOf(
-                    if (alert.source == Source.HN) formatPointsLong(alert.score) else formatStars(alert.score),
-                    "${TrendingCore.fmtCompact(alert.heat)} per hour",
-                    TrendingCore.fmtAgo(alert.t, now),
-                ).joinToString(" · ")
-                val detail = listOf(alert.blurb, stats).filter { it.isNotBlank() }.joinToString("\n\n")
-                val builder = base(context, kind)
-                    .setContentTitle(title(alert))
-                    .setContentText(alert.title)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(
-                        listOf(alert.title, detail).joinToString("\n\n"),
-                    ))
-                    .setWhen(alert.t * 1000L)
-                    .setContentIntent(openIntent(context, alert.id, alert.id, alert.url))
-                    .addAction(0, "Open Trending", openIntent(context, "${alert.id}:app", alert.id, url = null))
-                if (alert.source == Source.HN && alert.talk.isNotBlank()) {
-                    builder.addAction(0, "Discussion", openIntent(context, "${alert.id}:comments", alert.id, alert.talk))
-                }
-                try {
-                    manager.notify(alert.id.hashCode(), builder.build())
-                    delivered.add(alert)
-                    posted++
-                } catch (_: SecurityException) {
-                    // Permission can change between the check and notify.
-                }
+        return alerts.count { alert ->
+            val detail = listOf(alert.title, alert.blurb, stats(alert, now)).filter { it.isNotBlank() }
+            val builder = base(context, CHANNEL_SECURITY)
+                .setContentTitle(title(alert))
+                .setContentText(alert.title)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(detail.joinToString("\n\n")))
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setGroup("trending.security")
+                .setContentIntent(openIntent(context, alert.id, alert.id, alert.url))
+            if (alert.source == Source.HN && alert.talk.isNotBlank()) {
+                builder.addAction(0, "Discussion", openIntent(context, "${alert.id}:comments", alert.id, alert.talk))
             }
-            if (delivered.size >= 2) {
-                val more = if (suppressed > 0) " · $suppressed more in the app" else ""
-                val summary = "${count(kind, delivered.size)}$more"
-                val style = NotificationCompat.InboxStyle().setSummaryText(summary)
-                delivered.forEach { style.addLine(it.title) }
-                val notification = base(context, kind)
-                    .setContentTitle(label(kind))
-                    .setContentText(summary)
-                    .setStyle(style)
-                    .setContentIntent(openIntent(context, "summary:${kind.key}", storyId = null, url = null))
-                    .setGroupSummary(true)
-                    .setSilent(true)
-                    .build()
-                try {
-                    manager.notify("summary:${kind.key}", 0, notification)
-                } catch (_: SecurityException) {
-                    // Keep any children already posted.
-                }
-            }
+            notify(context, alert.id.hashCode(), builder)
         }
-        return posted
     }
+
+    /** One silent notification for everything else; a newer digest replaces the old one. */
+    fun postDigest(context: Context, alerts: List<Alert>): Int {
+        if (alerts.isEmpty() || !canPost(context)) return 0
+        createChannels(context)
+        val now = System.currentTimeMillis() / 1000
+        val builder = base(context, CHANNEL_DIGEST)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setTimeoutAfter(DIGEST_TIMEOUT_MS)
+        val only = alerts.singleOrNull()
+        if (only != null) {
+            builder.setContentTitle(only.title)
+                .setContentText("${title(only)} · ${stats(only, now)}")
+                .setContentIntent(openIntent(context, only.id, only.id, only.url))
+        } else {
+            val style = NotificationCompat.InboxStyle()
+            alerts.forEach { style.addLine(it.title) }
+            builder.setContentTitle("${alerts.size} stories worth a look")
+                .setContentText(alerts.joinToString(" · ") { it.title })
+                .setStyle(style)
+                .setContentIntent(openIntent(context, "digest", storyId = null, url = null))
+        }
+        return if (notify(context, DIGEST_ID, builder)) alerts.size else 0
+    }
+
+    /** The stories are on screen now, so the digest has done its job. */
+    fun clearDigest(context: Context) = NotificationManagerCompat.from(context).cancel(DIGEST_ID)
+
+    private fun notify(context: Context, id: Int, builder: NotificationCompat.Builder): Boolean = try {
+        NotificationManagerCompat.from(context).notify(id, builder.build())
+        true
+    } catch (_: SecurityException) {
+        // Permission can change between the check and notify.
+        false
+    }
+
+    private fun stats(alert: Alert, now: Long): String = listOf(
+        if (alert.source == Source.HN) formatPointsLong(alert.score) else formatStars(alert.score),
+        "${TrendingCore.fmtCompact(alert.heat)} per hour",
+        TrendingCore.fmtAgo(alert.t, now),
+    ).joinToString(" · ")
 
     fun postTest(context: Context) {
         val now = System.currentTimeMillis() / 1000
-        post(
+        postDigest(
             context,
             listOf(
                 Alert(
@@ -130,32 +137,15 @@ object Notifier {
                     meta = "",
                 ),
             ),
-            suppressed = 0,
         )
     }
 
-    private fun base(context: Context, kind: AlertKind): NotificationCompat.Builder =
-        NotificationCompat.Builder(context, if (kind == AlertKind.INTEREST) "interests" else kind.key)
+    private fun base(context: Context, channel: String): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_trending)
             .setColor(COLOR)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setCategory(if (kind == AlertKind.SECURITY) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_RECOMMENDATION)
-            .setPriority(if (kind == AlertKind.INTEREST) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
-            .setGroup("trending.${kind.key}")
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-
-    private fun label(kind: AlertKind): String = when (kind) {
-        AlertKind.BREAKING -> "Rising fast"
-        AlertKind.SECURITY -> "Security alerts"
-        AlertKind.INTEREST -> "Your interests"
-    }
-
-    private fun count(kind: AlertKind, n: Int): String = when (kind) {
-        AlertKind.BREAKING -> "$n stories rising fast"
-        AlertKind.SECURITY -> "$n security alerts"
-        AlertKind.INTEREST -> "$n matches for your interests"
-    }
 
     private fun title(alert: Alert): String {
         val source = if (alert.source == Source.HN) "Hacker News" else "GitHub"

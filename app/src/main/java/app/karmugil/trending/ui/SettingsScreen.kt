@@ -603,7 +603,7 @@ fun SettingsScreen(
                                 SettingSwitchItem(
                                     icon = AppIcons.Bolt,
                                     title = "Rising fast",
-                                    subtitle = "Steep score or star acceleration",
+                                    subtitle = "One quiet summary, at most every 6 hours",
                                     checked = settings.notifyBreaking,
                                     onCheckedChange = { checked -> onChange { it.copy(notifyBreaking = checked) } },
                                 )

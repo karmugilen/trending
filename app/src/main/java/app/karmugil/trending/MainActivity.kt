@@ -42,6 +42,7 @@ import app.karmugil.trending.data.Backup
 import app.karmugil.trending.data.SavedStore
 import app.karmugil.trending.data.SettingsStore
 import app.karmugil.trending.data.ThemeMode
+import app.karmugil.trending.notify.AlertCenter
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.LaunchDestination
 import app.karmugil.trending.logic.Story
@@ -310,6 +311,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AlertCenter.get(this).setOnScreen(true)
         model.onStart()
     }
 
@@ -319,6 +321,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        AlertCenter.get(this).setOnScreen(false)
         model.onStop()
         super.onStop()
     }

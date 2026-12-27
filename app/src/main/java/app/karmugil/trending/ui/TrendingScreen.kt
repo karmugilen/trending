@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -261,7 +260,7 @@ fun TrendingScreen(
         val before = actions.onClearSeen()
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar("Cleared ${before.size} read marks", actionLabel = "Undo")
+            val result = snackbar.showBrief("Cleared ${before.size} read marks", actionLabel = "Undo")
             if (result == SnackbarResult.ActionPerformed) actions.onRestoreSeen(before)
         }
         Unit
@@ -271,13 +270,10 @@ fun TrendingScreen(
         val now = actions.onToggleSaved(story)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar(
-                if (now) "Saved for later" else "Removed from saved",
-                actionLabel = if (now) "View" else "Undo",
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                if (now) actions.onSaved() else actions.onToggleSaved(story)
-            }
+            // The bookmark icon already shows a save; only a removal needs Undo.
+            if (now) return@launch
+            val result = snackbar.showBrief("Removed from saved", actionLabel = "Undo")
+            if (result == SnackbarResult.ActionPerformed) actions.onToggleSaved(story)
         }
         Unit
     }
@@ -285,10 +281,8 @@ fun TrendingScreen(
         val now = actions.onToggleSaved(story)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar(
-                if (now) "Saved" else "Removed from saved",
-                actionLabel = "Undo",
-            )
+            if (now) return@launch
+            val result = snackbar.showBrief("Removed from saved", actionLabel = "Undo")
             if (result == SnackbarResult.ActionPerformed) {
                 actions.onToggleSaved(story)
             }
@@ -298,24 +292,15 @@ fun TrendingScreen(
     val toggleReadWithUndo = { story: Story ->
         val meta = ui.ghRepoMeta[story.id]
         val wasRead = isRepoRead(story, seen, meta?.aliasIds.orEmpty())
+        // The card dims or brightens at once and the same swipe reverses it: no message.
         if (wasRead) actions.onMarkUnseen(story.id) else actions.onMarkSeen(story.id)
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar(
-                if (wasRead) "Marked unread" else "Marked read",
-                actionLabel = "Undo",
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                if (wasRead) actions.onMarkSeen(story.id) else actions.onMarkUnseen(story.id)
-            }
-        }
         Unit
     }
     val muteWithUndo = { entry: String ->
         actions.onMute(entry)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar("Muted $entry", actionLabel = "Undo")
+            val result = snackbar.showBrief("Muted $entry", actionLabel = "Undo")
             if (result == SnackbarResult.ActionPerformed) {
                 actions.onUnmute(entry)
             }
@@ -456,7 +441,7 @@ fun TrendingScreen(
             wide = wide,
             modifier = Modifier.align(Alignment.BottomEnd),
         )
-        SnackbarHost(
+        BriefMessageHost(
             snackbar,
             Modifier
                 .align(Alignment.BottomCenter)
@@ -526,7 +511,7 @@ fun TrendingScreen(
                 sheetStoryId = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar("More like “$word”")
+                    snackbar.showBrief("More like “$word”")
                 }
             },
             onRemoveInterest = { word ->
@@ -534,7 +519,7 @@ fun TrendingScreen(
                 sheetStoryId = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar("Less like “$word”")
+                    snackbar.showBrief("Less like “$word”")
                 }
             },
             onMute = { entry ->
@@ -615,6 +600,7 @@ private fun NarrowFeedLayout(
                 state = ptrState,
                 indicator = {
                     DotRefreshIndicator(
+                        modifier = Modifier.align(Alignment.TopCenter),
                         state = ptrState,
                         isRefreshing = refreshing,
                         color = LocalTrendingAccents.current.forFeed(ui.feedId),
@@ -739,6 +725,7 @@ private fun WideFeedLayout(
                     state = ptrState,
                     indicator = {
                         DotRefreshIndicator(
+                            modifier = Modifier.align(Alignment.TopCenter),
                             state = ptrState,
                             isRefreshing = refreshing,
                             color = LocalTrendingAccents.current.forFeed(ui.feedId),
@@ -1038,7 +1025,8 @@ private fun LazyListScope.storyList(list: FeedListState, pad: Modifier) {
                 item(key = "more") {
                     Box(pad.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                         OutlinedButton(onClick = list.onShowMore) {
-                            Text("Show more · ${feed.matching - feed.shown.size} left")
+                            val left = feed.matching - feed.shown.size
+                            Text("Load ${minOf(30, left)} more · $left left")
                         }
                     }
                 }
