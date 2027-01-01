@@ -1434,6 +1434,7 @@ mod tests {
 
     #[test]
     fn rising_sorts_by_points_per_hour_and_flags_rows() {
+        let _gate = crate::store::TestGate::enter();
         store::clear();
         let now = 1_700_000_000;
         let window = window_for(now, 24);
@@ -1504,6 +1505,7 @@ mod tests {
 
     #[test]
     fn stale_slots_drop_rows_that_left_the_window() {
+        let _gate = crate::store::TestGate::enter();
         let then = 1_700_000_000;
         let origin = window_for(then, 1).origin;
         let page = format!(
@@ -1529,6 +1531,7 @@ mod tests {
 
     #[test]
     fn github_feed_and_new_and_trending_flag() {
+        let _gate = crate::store::TestGate::enter();
         let then = 1_700_000_000;
         let origin = window_for(then, 1).origin;
         let gh_json = r#"{"total_count":1,"items":[{"id":123,"name":"my-repo","full_name":"user/my-repo","html_url":"https://github.com/user/my-repo","description":"desc","stargazers_count":100,"forks_count":10,"language":"Rust","created_at":"2023-11-14T22:13:00Z"}]}"#;
@@ -1667,6 +1670,7 @@ mod tests {
 
     #[test]
     fn canonical_repo_and_briefing_tests() {
+        let _gate = crate::store::TestGate::enter();
         assert_eq!(
             Some(("astral-sh".to_string(), "uv".to_string())),
             canonical_repo("https://github.com/astral-sh/uv#readme", "")

@@ -224,12 +224,13 @@ thread_local! {
 }
 
 /// Re-entrant (same-thread) gate so `with_exclusive` can call `ingest`/`clear`.
+/// Every test that reads back what it stored must hold it, or a parallel `clear` wipes its rows.
 #[cfg(test)]
-struct TestGate(Option<MutexGuard<'static, ()>>);
+pub(crate) struct TestGate(Option<MutexGuard<'static, ()>>);
 
 #[cfg(test)]
 impl TestGate {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         GATE_DEPTH.with(|depth| {
             let d = depth.get();
             if d > 0 {
@@ -293,6 +294,7 @@ mod tests {
 
     #[test]
     fn ingest_replaces_and_appends_by_origin() {
+        let _gate = TestGate::enter();
         let slot = "test:ingest";
         let c = ingest(slot, Source::Hn, 100, 1000, &page(&[(1, 300, 5), (2, 200, 9)]), false).unwrap();
         assert_eq!(Chunk { count: 2, oldest: 200, stored: 2 }, c);
@@ -308,6 +310,7 @@ mod tests {
 
     #[test]
     fn export_import_round_trips_and_keeps_newer() {
+        let _gate = TestGate::enter();
         let slot = "test:disk";
         ingest(slot, Source::Gh, 0, 500, r#"{"total_count":1,"items":[{"id":7,"full_name":"a/b","stargazers_count":3}]}"#, false).unwrap();
         let json = export(slot).unwrap();
