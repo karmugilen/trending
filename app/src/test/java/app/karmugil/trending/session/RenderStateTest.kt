@@ -3,6 +3,7 @@ package app.karmugil.trending.session
 import app.karmugil.trending.TrendingUi
 import app.karmugil.trending.data.Settings
 import app.karmugil.trending.logic.BucketWindow
+import app.karmugil.trending.logic.Feed
 import app.karmugil.trending.logic.FeedId
 import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.Mode
@@ -261,5 +262,49 @@ class RenderStateTest {
         assertFalse(state.loading)
         assertNull(state.trouble)
         assertTrue(gate.peek().isIdle())
+    }
+
+    private fun feed(peak: Double) = Feed(
+        hotBars = emptyList(),
+        newBars = emptyList(),
+        shown = emptyList(),
+        peak = peak,
+        peakHeat = 1.0,
+        total = 0,
+        fetched = 0,
+        stale = false,
+        hidden = 0,
+        matching = 0,
+        derived = false,
+    )
+
+    @Test
+    fun openTab_neverShowsTheOtherTabsRows() {
+        val carried = ui(feedId = FeedId.GITHUB).copy(feed = feed(peak = 1.0))
+
+        val opened = openTab(carried, Settings(), last = null)
+
+        assertNull(opened.feed)
+        assertTrue("loading cards, not the first-load scene", opened.loading)
+    }
+
+    @Test
+    fun openTab_showsItsOwnLastListDespiteReadMarksAndTheOtherTabsControls() {
+        val own = feed(peak = 2.0)
+        val last = rankedTabOf(ui(feedId = FeedId.GITHUB, mode = Mode.HOT).copy(feed = own), Settings())
+        val carried = ui(feedId = FeedId.GITHUB, mode = Mode.NEW, seen = listOf("gh:1")).copy(feed = feed(peak = 1.0))
+
+        val opened = openTab(carried, Settings(), last)
+
+        assertEquals(own, opened.feed)
+        assertFalse(opened.loading)
+    }
+
+    @Test
+    fun openTab_dropsALastListRankedForOtherFilters() {
+        val last = rankedTabOf(ui(feedId = FeedId.GITHUB).copy(feed = feed(peak = 2.0)), Settings())
+
+        assertNull(openTab(ui(feedId = FeedId.GITHUB).copy(ghMinForks = 10), Settings(), last).feed)
+        assertNull(openTab(ui(feedId = FeedId.GITHUB), Settings(muted = listOf("spam")), last).feed)
     }
 }

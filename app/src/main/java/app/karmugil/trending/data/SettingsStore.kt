@@ -14,6 +14,7 @@ import app.karmugil.trending.logic.MAX_MUTED
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.normalizeMinForks
 import app.karmugil.trending.logic.normalizeMute
 import app.karmugil.trending.session.SeenMarks
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,6 +94,8 @@ data class Settings(
     val ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     /** Active sort on the unified GitHub tab. */
     val ghSort: GitHubSort = GitHubSort.RANKED,
+    /** Hide GitHub repos with fewer forks than this. 0 is off. */
+    val ghMinForks: Int = 0,
     /** Stack security advisories dismissed by the user. */
     val dismissedAdvisories: List<String> = emptyList(),
     /** Compact card layout in the feed. */
@@ -205,6 +208,7 @@ class SettingsStore private constructor(context: Context) {
         intervalMin = s.intervalMin.coerceAtLeast(15),
         interests = s.interests.map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }.take(MAX_INTERESTS),
+        ghMinForks = normalizeMinForks(s.ghMinForks),
         muted = s.muted.mapNotNull(::normalizeMute).distinct().take(MAX_MUTED),
     ).withAtLeastOneFeed()
 
@@ -282,6 +286,7 @@ class SettingsStore private constructor(context: Context) {
             showNew = migratedFeed.showNew,
             ghSource = migratedFeed.ghSource,
             ghSort = GitHubSort.from(prefs.getString("ghSort", null)),
+            ghMinForks = prefs.getInt("ghMinForks", 0),
             dismissedAdvisories = strings("dismissedAdvisories"),
             compactCards = prefs.getBoolean("compactCards", true),
             reduceMotion = prefs.getBoolean("reduceMotion", false),
@@ -341,6 +346,7 @@ class SettingsStore private constructor(context: Context) {
             .remove("showSpikes")
             .putString("ghSource", s.ghSource.key)
             .putString("ghSort", s.ghSort.key)
+            .putInt("ghMinForks", s.ghMinForks)
             .putString("dismissedAdvisories", JSONArray(s.dismissedAdvisories.take(100)).toString())
             .putBoolean("compactCards", s.compactCards)
             .putBoolean("reduceMotion", s.reduceMotion)

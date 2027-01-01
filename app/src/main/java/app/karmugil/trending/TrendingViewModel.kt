@@ -75,6 +75,8 @@ data class TrendingUi(
     val ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     /** Unified GitHub tab: sort order (Best rank / Most stars / Newest). */
     val ghSort: GitHubSort = GitHubSort.RANKED,
+    /** Unified GitHub tab: hide repos with fewer forks than this. 0 is off. */
+    val ghMinForks: Int = 0,
     /** Per-repo merged metadata (sources, alias IDs, explicit period gain) on the GitHub tab. */
     val ghRepoMeta: Map<String, MergedRepoMeta> = emptyMap(),
     /** Calm note when one GitHub source failed while others loaded. */
@@ -100,7 +102,7 @@ data class TrendingUi(
         get() = filter != Filter.ALL ||
             topic.isNotEmpty() ||
             lang.isNotEmpty() ||
-            (feedId.isGithub && (ghSource != GitHubSourceFilter.ALL || ghSort != GitHubSort.RANKED))
+            (feedId.isGithub && (ghSource != GitHubSourceFilter.ALL || ghSort != GitHubSort.RANKED || ghMinForks > 0))
 }
 
 /**
@@ -259,6 +261,7 @@ class TrendingViewModel(app: Application) : AndroidViewModel(app) {
     fun pickSpikesWord(word: String) = feed.pickSpikesWord(word)
     fun selectGitHubSource(source: GitHubSourceFilter) = feed.selectGitHubSource(source)
     fun selectGitHubSort(sort: GitHubSort) = feed.selectGitHubSort(sort)
+    fun selectGitHubMinForks(minForks: Int) = feed.selectGitHubMinForks(minForks)
     fun setFeedScrolledDown(scrolledDown: Boolean) = feed.setListScrolledDown(scrolledDown)
     fun applyPendingGitHubUpdate() = feed.applyPendingGitHubUpdate()
     fun setQuery(query: String) = feed.setQuery(query)

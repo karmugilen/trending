@@ -32,6 +32,7 @@ data class RankInputs(
     val spikesCreatedWithin: Int,
     val ghSource: GitHubSourceFilter,
     val ghSort: GitHubSort,
+    val ghMinForks: Int,
     val hideSpam: Boolean,
     val interests: List<String>,
     val sensitivity: Int,
@@ -40,6 +41,44 @@ data class RankInputs(
     val showTrendshift: Boolean,
     val showNew: Boolean,
 )
+
+/** The last ranked list of a tab, with the inputs it was ranked for. */
+data class RankedTab(
+    val inputs: RankInputs,
+    val feed: Feed,
+    val ghRepoMeta: Map<String, MergedRepoMeta>,
+)
+
+/** What to keep of [ui]'s list when leaving its tab; null when there is nothing worth keeping. */
+fun rankedTabOf(ui: TrendingUi, s: Settings): RankedTab? {
+    if (ui.feedId.isWorld) return null
+    return ui.feed?.let { RankedTab(captureRankInputs(ui, s), it, ui.ghRepoMeta) }
+}
+
+/**
+ * First frame after a tab switch. [switched] already has the new tab's settings but
+ * still carries the old tab's rows, which must never show under the new tab (HN points
+ * would read as stars). Show the tab's own last list when it was ranked for the same
+ * inputs, else loading cards until the ranking is ready. Read marks, paging and the
+ * other tab's own controls may differ: they do not change which rows belong here.
+ */
+fun openTab(switched: TrendingUi, s: Settings, last: RankedTab?): TrendingUi {
+    fun RankInputs.comparable() = copy(seen = emptyList(), limit = 0).let {
+        if (it.feedId.isGithub) {
+            it.copy(mode = Mode.HOT, spikesCreatedWithin = 0)
+        } else {
+            it.copy(ghSource = GitHubSourceFilter.ALL, ghSort = GitHubSort.RANKED, ghMinForks = 0)
+        }
+    }
+    val usable = last?.takeIf { it.inputs.comparable() == captureRankInputs(switched, s).comparable() }
+    val blank = if (switched.feedId.isWorld) switched.worldFeed == null else usable == null
+    return switched.copy(
+        feed = usable?.feed,
+        ghRepoMeta = usable?.ghRepoMeta.orEmpty(),
+        spikesWordTrends = emptyList(),
+        loading = blank || switched.loading,
+    )
+}
 
 /** How to patch [TrendingUi.trouble]: keep the latest value, or set explicitly (including null). */
 sealed class TroublePatch {
@@ -82,6 +121,7 @@ fun captureRankInputs(ui: TrendingUi, s: Settings): RankInputs = RankInputs(
     spikesCreatedWithin = ui.spikesCreatedWithin,
     ghSource = ui.ghSource,
     ghSort = ui.ghSort,
+    ghMinForks = ui.ghMinForks,
     hideSpam = s.hideSpam,
     interests = s.interests,
     sensitivity = s.sensitivity,

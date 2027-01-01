@@ -94,6 +94,7 @@ object TrendshiftFeedClient {
             val stars = obj.optDouble("repository_stars", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
             val gained = obj.optDouble("repository_stars_gained", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
             val forksGained = obj.optDouble("repository_forks_gained", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
+            val forks = obj.optDouble("repository_forks", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
             // Trendshift-style: star gains dominate; forks add a light second signal.
             val heat = when {
                 gained > 0.0 -> gained + forksGained * 0.35
@@ -137,6 +138,7 @@ object TrendshiftFeedClient {
                 heat = heat,
                 domain = "trendshift.io",
                 createdAt = created,
+                forks = forks,
             )
             stories.add(story)
             peak = maxOf(peak, stars)

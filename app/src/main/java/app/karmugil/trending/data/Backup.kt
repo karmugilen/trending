@@ -9,6 +9,7 @@ import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Source
 import app.karmugil.trending.logic.Story
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.normalizeMinForks
 import app.karmugil.trending.logic.normalizeMute
 import app.karmugil.trending.session.SeenMarks
 import org.json.JSONArray
@@ -115,6 +116,7 @@ object Backup {
             .put("showNew", settings.showNew)
             .put("ghSource", settings.ghSource.key)
             .put("ghSort", settings.ghSort.key)
+            .put("ghMinForks", settings.ghMinForks)
             .put("source", settings.source.key)
             .put("mode", settings.mode.key)
             .put("hours", settings.hours)
@@ -414,6 +416,7 @@ object Backup {
             showNew = migrated.showNew,
             ghSource = migrated.ghSource,
             ghSort = if (ghSortKey != null) GitHubSort.from(ghSortKey) else defaults.ghSort,
+            ghMinForks = normalizeMinForks(readInt(obj, "ghMinForks", defaults.ghMinForks)),
             compactCards = readBoolean(obj, "compactCards", defaults.compactCards),
             reduceMotion = readBoolean(obj, "reduceMotion", defaults.reduceMotion),
             swipeActions = readBoolean(obj, "swipeActions", defaults.swipeActions),

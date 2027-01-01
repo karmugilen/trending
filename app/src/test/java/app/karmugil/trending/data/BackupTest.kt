@@ -62,6 +62,7 @@ class BackupTest {
             showNew = true,
             ghSource = GitHubSourceFilter.TRENDSHIFT,
             ghSort = GitHubSort.STARS,
+            ghMinForks = 25,
             compactCards = false,
             reduceMotion = true,
             swipeActions = false,
@@ -88,6 +89,7 @@ class BackupTest {
         assertEquals(ChartMethod.MEASURED, payload.settings.chartMethod)
         assertEquals(GitHubSourceFilter.TRENDSHIFT, payload.settings.ghSource)
         assertEquals(GitHubSort.STARS, payload.settings.ghSort)
+        assertEquals(25, payload.settings.ghMinForks)
         assertFalse(payload.settings.compactCards)
         assertTrue(payload.settings.reduceMotion)
         assertFalse(payload.settings.swipeActions)

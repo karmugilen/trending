@@ -145,6 +145,50 @@ class GitHubMergeTest {
     }
 
     @Test
+    fun forksSurviveMergeEvenWhenExtraBecomesStarsGained() {
+        val merged = mergeGitHubFeeds(
+            trending = feedOf(
+                repo(id = "gh:1", title = "a/both", extra = 40.0),
+                repo(id = "gh:hn:b_viral", title = "b/viral", extra = 320.0),
+            ),
+            trendshift = feedOf(
+                repo(id = "ts:1:1", title = "a/both", extra = 900.0).copy(forks = 42.0),
+                repo(id = "ts:1:2", title = "c/shift", extra = 70.0).copy(forks = 7.0),
+            ),
+            newRepos = null,
+            nowSec = now,
+        )!!
+        val byTitle = merged.feed.shown.associateBy { it.title }
+        assertEquals(900.0, byTitle["a/both"]!!.extra, 0.01)
+        assertEquals(42.0, repoForks(byTitle["a/both"]!!)!!, 0.01)
+        assertEquals(7.0, repoForks(byTitle["c/shift"]!!)!!, 0.01)
+        // HN-sourced rows hold points in extra, never forks.
+        assertNull(repoForks(byTitle["b/viral"]!!))
+    }
+
+    @Test
+    fun minForksHidesReposUnderTheLimitAndKeepsUnknownCounts() {
+        fun titles(minForks: Int) = mergeGitHubFeeds(
+            trending = feedOf(
+                repo(id = "gh:1", title = "a/four", extra = 4.0, meta = "Zig"),
+                repo(id = "gh:2", title = "a/five", extra = 5.0, meta = "Rust"),
+                repo(id = "gh:3", title = "a/ten", extra = 10.0, meta = "Rust"),
+                repo(id = "gh:hn:a_unknown", title = "a/unknown", extra = 3.0, meta = ""),
+            ),
+            trendshift = null,
+            newRepos = null,
+            minForks = minForks,
+            nowSec = now,
+        )!!.feed
+        assertEquals(4, titles(0).shown.size)
+        assertEquals(setOf("a/five", "a/ten", "a/unknown"), titles(5).shown.map { it.title }.toSet())
+        assertEquals(setOf("a/ten", "a/unknown"), titles(10).shown.map { it.title }.toSet())
+        assertEquals(2, titles(10).matching)
+        // Language chips only offer what is still listed.
+        assertEquals(listOf("Rust"), titles(5).langs.map { it.name })
+    }
+
+    @Test
     fun sourceFilterAndPartialFailureNoteWorkCleanly() {
         val trending = feedOf(repo(id = "gh:1", title = "a/one", meta = "Kotlin"))
         val newRepos = feedOf(repo(id = "gh:2", title = "b/two", meta = "Rust"))

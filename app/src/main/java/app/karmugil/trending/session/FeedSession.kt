@@ -38,6 +38,7 @@ import app.karmugil.trending.logic.filterSinceLastLooked
 import app.karmugil.trending.logic.filterWorldFeed
 import app.karmugil.trending.logic.mergeGitHubFeeds
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.normalizeMinForks
 import app.karmugil.trending.logic.plainTroubleMessage
 import app.karmugil.trending.notify.AlertCenter
 import kotlinx.coroutines.CancellationException
@@ -91,6 +92,9 @@ class FeedSession(
     private val renderSeq = AtomicInteger(0)
     private val renderMutex = Mutex()
     private val pendingStatus = PendingStatusGate()
+
+    /** Each tab's last list, so switching back paints at once. Main thread only. */
+    private val lastLists = HashMap<FeedId, RankedTab>()
     private val threads = object : LinkedHashMap<String, Pair<Long, List<Story>>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<Story>>>?): Boolean =
             size > THREADS_MAX
@@ -223,6 +227,7 @@ class FeedSession(
     /** Drop discussion and HTTP conditional caches under memory pressure. */
     fun trimMemory() {
         synchronized(threads) { threads.clear() }
+        lastLists.clear()
         client.trimMemory()
         // Keep the on-screen period; drop other Trendshift windows.
         val keepHours = TrendshiftPeriod.normalizeHours(ui.value.hours)
@@ -261,6 +266,7 @@ class FeedSession(
         saveTabs()
 
         val s = settings.value
+        rankedTabOf(cur, s)?.let { lastLists[cur.feedId] = it }
         val saved = tabMemory[feedId.tabKey]
         val isWorld = feedId.isWorld
         val isGithub = feedId.isGithub
@@ -287,15 +293,17 @@ class FeedSession(
         val spikesCreatedWithin = Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: cur.spikesCreatedWithin)
         val ghSource = if (isGithub) effectiveGitHubSource(saved?.ghSource ?: s.ghSource, s) else cur.ghSource
         val ghSort = if (isGithub) saved?.ghSort ?: s.ghSort else cur.ghSort
+        val ghMinForks = if (isGithub) saved?.ghMinForks ?: s.ghMinForks else cur.ghMinForks
 
         ghFailedSources.clear()
         listScrolledDown = false
         settings.update {
             it.withFeedId(feedId, hours = hours, mode = mode)
-                .copy(ghSource = ghSource, ghSort = ghSort)
+                .copy(ghSource = ghSource, ghSort = ghSort, ghMinForks = ghMinForks)
         }
+        val opened = settings.value
         ui.update {
-            it.copy(
+            val switched = it.copy(
                 feedId = feedId,
                 hours = hours,
                 mode = mode,
@@ -306,6 +314,7 @@ class FeedSession(
                 spikesCreatedWithin = spikesCreatedWithin,
                 ghSource = ghSource,
                 ghSort = ghSort,
+                ghMinForks = ghMinForks,
                 ghPendingUpdate = false,
                 ghPartialNote = null,
                 trouble = null,
@@ -313,6 +322,7 @@ class FeedSession(
                 limit = PAGE,
                 query = if (isWorld) "" else it.query,
             )
+            openTab(switched, opened, lastLists[feedId])
         }
         switched()
     }
@@ -407,6 +417,16 @@ class FeedSession(
         render()
     }
 
+    fun selectGitHubMinForks(minForks: Int) {
+        val cur = ui.value
+        val next = normalizeMinForks(minForks)
+        if (!cur.feedId.isGithub || next == cur.ghMinForks) return
+        settings.update { it.copy(ghMinForks = next) }
+        ui.update { it.copy(ghMinForks = next, ghPendingUpdate = false, limit = PAGE) }
+        rememberCurrentTab()
+        render()
+    }
+
     fun setListScrolledDown(scrolledDown: Boolean) {
         val wasScrolledDown = listScrolledDown
         listScrolledDown = scrolledDown
@@ -452,8 +472,9 @@ class FeedSession(
         val cur = ui.value
         val resetGhSource = if (cur.feedId.isGithub) GitHubSourceFilter.ALL else cur.ghSource
         val resetGhSort = if (cur.feedId.isGithub) GitHubSort.RANKED else cur.ghSort
+        val resetGhMinForks = if (cur.feedId.isGithub) 0 else cur.ghMinForks
         if (cur.feedId.isGithub) {
-            settings.update { it.copy(ghSource = resetGhSource, ghSort = resetGhSort) }
+            settings.update { it.copy(ghSource = resetGhSource, ghSort = resetGhSort, ghMinForks = resetGhMinForks) }
         }
         ui.update {
             it.copy(
@@ -462,6 +483,7 @@ class FeedSession(
                 lang = "",
                 ghSource = resetGhSource,
                 ghSort = resetGhSort,
+                ghMinForks = resetGhMinForks,
                 limit = PAGE,
             )
         }
@@ -678,6 +700,7 @@ class FeedSession(
                     seen = seenSet,
                     sinceLastLookSec = sinceLastLookSec,
                     muted = muted,
+                    minForks = cur.ghMinForks,
                     failedSources = ghFailedSources.toList(),
                     nowSec = now,
                     periodSec = periodSec,
@@ -1296,6 +1319,7 @@ class FeedSession(
         spikesCreatedWithin = cur.spikesCreatedWithin,
         ghSource = cur.ghSource,
         ghSort = cur.ghSort,
+        ghMinForks = cur.ghMinForks,
     )
 
     private fun nowSec(): Long = System.currentTimeMillis() / 1000
@@ -1346,6 +1370,7 @@ class FeedSession(
             val mode = if (feedId.isHn) saved?.mode ?: s.mode else s.mode
             val ghSource = saved?.ghSource ?: s.ghSource
             val ghSort = saved?.ghSort ?: s.ghSort
+            val ghMinForks = saved?.ghMinForks ?: s.ghMinForks
             val spikesCreatedWithin = Slots.spikesCreatedWithin(saved?.spikesCreatedWithin ?: 24)
             return TrendingUi(
                 feedId = feedId,
@@ -1375,6 +1400,7 @@ class FeedSession(
                 },
                 ghSource = ghSource,
                 ghSort = ghSort,
+                ghMinForks = ghMinForks,
                 sinceLastLookSec = sinceLastLookSec,
             )
         }

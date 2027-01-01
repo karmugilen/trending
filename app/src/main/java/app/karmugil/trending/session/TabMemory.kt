@@ -7,6 +7,7 @@ import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.Slots
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.normalizeHours
+import app.karmugil.trending.logic.normalizeMinForks
 import org.json.JSONObject
 
 /**
@@ -23,6 +24,7 @@ data class TabMemory(
     val spikesCreatedWithin: Int = 24,
     val ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     val ghSort: GitHubSort = GitHubSort.RANKED,
+    val ghMinForks: Int = 0,
 )
 
 /** Encode / decode the Settings `tabs` JSON blob. */
@@ -40,7 +42,8 @@ object TabMemoryStore {
                     .put("spikesView", t.spikesView.name)
                     .put("spikesCreatedWithin", t.spikesCreatedWithin)
                     .put("ghSource", t.ghSource.key)
-                    .put("ghSort", t.ghSort.key),
+                    .put("ghSort", t.ghSort.key)
+                    .put("ghMinForks", t.ghMinForks),
             )
         }
         return root.toString()
@@ -64,6 +67,7 @@ object TabMemoryStore {
                 spikesCreatedWithin = Slots.spikesCreatedWithin(o.optInt("spikesCreatedWithin", 24)),
                 ghSource = GitHubSourceFilter.from(o.optString("ghSource")),
                 ghSort = GitHubSort.from(o.optString("ghSort")),
+                ghMinForks = normalizeMinForks(o.optInt("ghMinForks", 0)),
             )
         }
         return out

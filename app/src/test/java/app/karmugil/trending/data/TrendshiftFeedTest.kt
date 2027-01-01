@@ -31,6 +31,7 @@ class TrendshiftFeedTest {
         assertEquals("pingdotgg/t3code", feed.shown.first().title)
         assertTrue(feed.shown.first().url.startsWith("https://github.com/pingdotgg/t3code"))
         assertTrue(feed.shown.first().extra > 40_000.0) // stars gained this month
+        assertEquals(16_087.0, feed.shown.first().forks!!, 0.01)
         assertEquals("Nutlope/hallmark", feed.shown.last().title)
         assertNotNull(feed.notice)
         assertTrue(feed.notice!!.contains("Monthly"))
@@ -60,5 +61,6 @@ class TrendshiftFeedTest {
         assertEquals(0L, repo.t)
         assertEquals(0L, repo.createdAt)
         assertEquals(90.0, repo.extra, 0.01)
+        assertEquals(null, repo.forks)
     }
 }

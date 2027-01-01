@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -86,11 +87,13 @@ import app.karmugil.trending.logic.StoryBadge
 import app.karmugil.trending.logic.TimedScore
 import app.karmugil.trending.logic.cardTitleMaxLines
 import app.karmugil.trending.logic.computePeriodGain
+import app.karmugil.trending.logic.formatForks
 import app.karmugil.trending.logic.formatPoints
 import app.karmugil.trending.logic.formatStars
 import app.karmugil.trending.logic.isCriticalStory
 import app.karmugil.trending.logic.repoDescriptionLine
 import app.karmugil.trending.logic.repoDisplayCreatedAt
+import app.karmugil.trending.logic.repoForks
 import app.karmugil.trending.logic.spikeSourceLabelFor
 import app.karmugil.trending.logic.storyBadges
 import app.karmugil.trending.logic.willShowGrowthChart
@@ -588,6 +591,7 @@ private fun CompactCardBody(
             }
         }.joinToString(" · ")
     }
+    val forks = remember(story.id, story.forks, story.extra, hn) { if (hn) null else repoForks(story) }
     val repoDesc = remember(story.blurb, hn) {
         if (!hn) repoDescriptionLine(story) else ""
     }
@@ -648,6 +652,23 @@ private fun CompactCardBody(
                 if (statsText.isNotEmpty()) {
                     Text(
                         text = if (siteText.isNotEmpty()) " · $statsText" else statsText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = faded,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (forks != null) {
+                val forksLabel = formatForks(forks)
+                Row(
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = forksLabel },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(AppIcons.Fork, contentDescription = null, tint = faded, modifier = Modifier.size(12.dp))
+                    Text(
+                        TrendingCore.fmtCompact(forks),
                         style = MaterialTheme.typography.bodySmall,
                         color = faded,
                         maxLines = 1,
@@ -747,6 +768,7 @@ private fun ComfortableCardBody(
             }.joinToString(", ")
         } else null
     }
+    val forks = remember(story.id, story.forks, story.extra, hn) { if (hn) null else repoForks(story) }
     val saveScale by animateFloatAsState(
         targetValue = if (saved) 1.18f else 1.0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
@@ -841,12 +863,12 @@ private fun ComfortableCardBody(
                         text = starsGainedLabel,
                         tint = if (read) faded else colors.primary,
                     )
-                } else if (starsGainedLabel == null && story.extra > 0) {
-                    Text(
-                        "${TrendingCore.fmtCompact(story.extra)} ${if (story.extra == 1.0) "fork" else "forks"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = faded,
-                        maxLines = 1,
+                }
+                if (forks != null) {
+                    StatChip(
+                        icon = AppIcons.Fork,
+                        text = formatForks(forks),
+                        tint = faded,
                     )
                 }
             }

@@ -149,6 +149,8 @@ class TrendingActions(
     val onGitHubSource: (GitHubSourceFilter) -> Unit = {},
     /** Unified GitHub tab: sort order (Best rank / Most stars / Newest). */
     val onGitHubSort: (GitHubSort) -> Unit = {},
+    /** Unified GitHub tab: hide repos with fewer forks than this (0 is off). */
+    val onGitHubMinForks: (Int) -> Unit = {},
     /** Dismiss the top-of-feed stack security advisory card. */
     val onDismissAdvisory: (String) -> Unit = {},
     /** Report whether the feed list is scrolled down so GitHub merges never jump mid-scroll. */
@@ -233,7 +235,7 @@ fun TrendingScreen(
     val seen = remember(ui.seen) { ui.seen.toHashSet() }
     val summary = remember(
         ui.feedId, ui.hours, ui.mode, ui.filter, ui.topic, ui.lang,
-        ui.spikesCreatedWithin, ui.spikesView, ui.ghSource, ui.ghSort,
+        ui.spikesCreatedWithin, ui.spikesView, ui.ghSource, ui.ghSort, ui.ghMinForks,
     ) {
         feedSummary(
             feedId = ui.feedId,
@@ -246,6 +248,7 @@ fun TrendingScreen(
             spikesView = ui.spikesView,
             ghSource = ui.ghSource,
             ghSort = ui.ghSort,
+            ghMinForks = ui.ghMinForks,
         )
     }
 
@@ -450,7 +453,7 @@ fun TrendingScreen(
     }
 
     // Switching feeds, sort or time window starts back at the top without wiping scroll state on tab return or rotation.
-    val feedScrollKey = "${ui.feedId.name}:${ui.mode.name}:${ui.hours}:${ui.spikesView.name}:${ui.ghSource.name}:${ui.ghSort.name}"
+    val feedScrollKey = "${ui.feedId.name}:${ui.mode.name}:${ui.hours}:${ui.spikesView.name}:${ui.ghSource.name}:${ui.ghSort.name}:${ui.ghMinForks}"
     var lastFeedScrollKey by rememberSaveable { mutableStateOf(feedScrollKey) }
     LaunchedEffect(feedScrollKey) {
         if (feedScrollKey != lastFeedScrollKey) {

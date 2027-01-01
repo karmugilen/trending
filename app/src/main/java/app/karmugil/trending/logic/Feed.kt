@@ -46,6 +46,12 @@ enum class GitHubSort(val key: String, val label: String) {
     }
 }
 
+/** "Hide repos under N forks" choices on the GitHub tab. 0 shows everything. */
+val MIN_FORK_CHOICES: List<Int> = listOf(0, 5, 10, 25, 50, 100)
+
+/** Snap a stored or restored value onto [MIN_FORK_CHOICES]; anything unknown means off. */
+fun normalizeMinForks(value: Int): Int = if (value in MIN_FORK_CHOICES) value else 0
+
 /** Spikes tab content: spike-ranked stories, or repeated/trending words. */
 enum class SpikesView {
     STORIES,
@@ -114,6 +120,8 @@ data class Story(
     val crossSource: Boolean = false,
     /** Verified creation timestamp (unix seconds), separate from `t` which may hold `pushed_at`. */
     val createdAt: Long = 0L,
+    /** Total GitHub forks when the source reports them apart from [extra]. Read via [repoForks]. */
+    val forks: Double? = null,
 ) {
     fun has(flag: Int): Boolean = flags and flag != 0
 }

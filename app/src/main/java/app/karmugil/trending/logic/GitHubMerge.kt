@@ -73,6 +73,18 @@ fun isGithubStory(story: Story): Boolean =
     story.id.startsWith("gh:") || story.id.startsWith("ts:")
 
 /**
+ * Total forks for a GitHub repo, or null when no source reported them.
+ *
+ * Search rows (`gh:<id>`) keep forks in [Story.extra]. Legacy HTML rows (`gh:trending:`)
+ * keep period stars there and HN-sourced rows (`gh:hn:`) keep HN points, so neither counts.
+ */
+fun repoForks(story: Story): Double? {
+    story.forks?.let { return it }
+    if (!story.id.startsWith("gh:") || story.id.startsWith("gh:trending:") || story.id.startsWith("gh:hn:")) return null
+    return story.extra.takeIf { it.isFinite() && it >= 0.0 }
+}
+
+/**
  * Verified creation timestamp to display as a repo's age, or null when only
  * push time (`pushed_at`) or fetch time is available.
  * Never shows bogus "3m"/"15m" push ages next to established repos.
@@ -250,6 +262,7 @@ fun isRepoSaved(
  * - Preserves real snapshot `spark` arrays from GitHub slots when merged with Trendshift.
  * - Applies source filter, language filter, search query, Show filters (`For you`,
  *   `Unread`, `Since last looked`), mutes, and partial failure note.
+ * - Drops repos under [minForks] forks; repos with an unknown fork count always stay.
  */
 fun mergeGitHubFeeds(
     trending: Feed?,
@@ -263,6 +276,7 @@ fun mergeGitHubFeeds(
     seen: Set<String> = emptySet(),
     sinceLastLookSec: Long = 0L,
     muted: List<String> = emptyList(),
+    minForks: Int = 0,
     failedSources: List<GitHubSourceTag> = emptyList(),
     nowSec: Long = 0L,
     periodSec: Long = 86_400L,
@@ -284,6 +298,7 @@ fun mergeGitHubFeeds(
         var bestRank: Int = Int.MAX_VALUE,
         var sourcePriority: Int = Int.MAX_VALUE,
         var starsGained: Double? = null,
+        var forks: Double? = null,
         var bestSpark: List<Double> = emptyList(),
         var bestSparkline: String = "",
         var bestBlurb: String = "",
@@ -308,6 +323,7 @@ fun mergeGitHubFeeds(
             val gained = if (hasPeriodStarGain(story) && story.extra.isFinite() && story.extra > 0.0) {
                 story.extra
             } else null
+            val forks = repoForks(story)
             // Verified creation time from GitHub Search `created_at` or Trendshift `repository_created_at`.
             val verifiedCreated = when {
                 story.createdAt > 0L -> story.createdAt
@@ -322,6 +338,7 @@ fun mergeGitHubFeeds(
                     bestRank = rank,
                     sourcePriority = priority,
                     starsGained = gained,
+                    forks = forks,
                     bestSpark = story.spark,
                     bestSparkline = story.sparkline,
                     bestBlurb = repoDescriptionLine(story),
@@ -348,6 +365,7 @@ fun mergeGitHubFeeds(
                 if (gained != null && (acc.starsGained == null || gained > acc.starsGained!!)) {
                     acc.starsGained = gained
                 }
+                if (forks != null && forks > (acc.forks ?: -1.0)) acc.forks = forks
                 if (verifiedCreated > 0L && (acc.createdAtSec == 0L || verifiedCreated < acc.createdAtSec)) {
                     acc.createdAtSec = verifiedCreated
                 }
@@ -407,10 +425,14 @@ fun mergeGitHubFeeds(
             affectsStack = acc.affectsStack,
             crossSource = acc.crossSource,
             createdAt = acc.createdAtSec,
+            forks = acc.forks,
             // Preserve ts:* id prefix only if period stars came from Trendshift and no gh:* spark exists,
             // otherwise metadata carries `starsGained` explicitly with its unit.
         )
         if (!rules.isEmpty && rules.matches(mergedStory)) continue
+        // Before the counts below, so language and unread chips match what is listed.
+        val knownForks = acc.forks
+        if (minForks > 0 && knownForks != null && knownForks < minForks) continue
 
         if (acc.bestLang.isNotEmpty()) {
             langCounts[acc.bestLang] = (langCounts[acc.bestLang] ?: 0) + 1

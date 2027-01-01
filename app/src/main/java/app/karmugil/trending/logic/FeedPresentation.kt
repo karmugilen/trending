@@ -125,6 +125,7 @@ fun feedSummary(
     spikesView: SpikesView = SpikesView.STORIES,
     ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     ghSort: GitHubSort = GitHubSort.RANKED,
+    ghMinForks: Int = 0,
 ): FeedSummary {
     if (feedId.isWorld) return FeedSummary(text = "", activeFilterCount = 0)
 
@@ -137,6 +138,7 @@ fun feedSummary(
         spikesView = spikesView,
         ghSource = ghSource,
         ghSort = ghSort,
+        ghMinForks = ghMinForks,
     )
 
     val text = when (feedId) {
@@ -165,6 +167,7 @@ fun activeFilterCount(
     spikesView: SpikesView = SpikesView.STORIES,
     ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     ghSort: GitHubSort = GitHubSort.RANKED,
+    ghMinForks: Int = 0,
 ): Int {
     if (feedId.isWorld) return 0
     var count = 0
@@ -174,6 +177,7 @@ fun activeFilterCount(
         if (lang.isNotBlank()) count++
         if (ghSource != GitHubSourceFilter.ALL) count++
         if (ghSort != GitHubSort.RANKED) count++
+        if (ghMinForks > 0) count++
     }
     if (feedId.isHn && mode == Mode.SPIKES && spikesView != SpikesView.STORIES) {
         count++
@@ -192,9 +196,10 @@ fun canResetFilters(
     spikesView: SpikesView = SpikesView.STORIES,
     ghSource: GitHubSourceFilter = GitHubSourceFilter.ALL,
     ghSort: GitHubSort = GitHubSort.RANKED,
+    ghMinForks: Int = 0,
 ): Boolean {
     if (feedId.isWorld) return false
-    if (activeFilterCount(feedId, mode, filter, topic, lang, spikesView, ghSource, ghSort) > 0) return true
+    if (activeFilterCount(feedId, mode, filter, topic, lang, spikesView, ghSource, ghSort, ghMinForks) > 0) return true
     if (feedId.isHn && mode == Mode.SPIKES && spikesCreatedWithin != 24) return true
     return false
 }
@@ -361,6 +366,12 @@ fun formatPointsLong(score: Double): String {
 fun formatStars(score: Double): String {
     val text = formatCompactCount(score)
     return if (text == "1") "1 star" else "$text stars"
+}
+
+/** Format fork count with proper singular/plural ("1 fork" vs "42 forks"). */
+fun formatForks(forks: Double): String {
+    val text = formatCompactCount(forks)
+    return if (text == "1") "1 fork" else "$text forks"
 }
 
 /** Clean single-line repository description for repo cards (strips appended Trendshift tag lines). */

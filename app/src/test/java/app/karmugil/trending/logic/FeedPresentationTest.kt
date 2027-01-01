@@ -308,6 +308,7 @@ class FeedPresentationTest {
         assertFalse(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", ""))
         assertTrue(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", "", ghSource = GitHubSourceFilter.NEW))
         assertTrue(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", "", ghSort = GitHubSort.NEWEST))
+        assertTrue(canResetFilters(FeedId.GITHUB, 1, Mode.HOT, Filter.ALL, "", "", ghMinForks = 5))
         assertFalse(canResetFilters(FeedId.HN, 24, Mode.HOT, Filter.ALL, "", ""))
         assertTrue(canResetFilters(FeedId.HN, 24, Mode.HOT, Filter.SINCE_LAST_LOOK, "", ""))
         assertTrue(canResetFilters(FeedId.HN, 6, Mode.SPIKES, Filter.ALL, "", "", spikesCreatedWithin = 6))
@@ -400,6 +401,9 @@ class FeedPresentationTest {
 
         assertEquals("1 star", formatStars(1.0))
         assertEquals("5 stars", formatStars(5.0))
+
+        assertEquals("1 fork", formatForks(1.0))
+        assertEquals("0 forks", formatForks(0.0))
     }
 
     @Test

@@ -257,6 +257,7 @@ class MainActivity : ComponentActivity() {
                                         onSpikesCreatedWithin = model::selectSpikesCreatedWithin,
                                         onGitHubSource = model::selectGitHubSource,
                                         onGitHubSort = model::selectGitHubSort,
+                                        onGitHubMinForks = model::selectGitHubMinForks,
                                         onDismissAdvisory = model::dismissStackAdvisory,
                                         onScrolledDownChange = model::setFeedScrolledDown,
                                         onApplyPendingGitHubUpdate = model::applyPendingGitHubUpdate,

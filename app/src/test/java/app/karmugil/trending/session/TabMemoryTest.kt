@@ -35,6 +35,7 @@ class TabMemoryTest {
                 lang = "Rust",
                 ghSource = GitHubSourceFilter.TRENDSHIFT,
                 ghSort = GitHubSort.STARS,
+                ghMinForks = 10,
             ),
         )
         val json = TabMemoryStore.write(tabs)
@@ -48,6 +49,8 @@ class TabMemoryTest {
         assertEquals("Rust", back[FeedId.GITHUB.tabKey]!!.lang)
         assertEquals(GitHubSourceFilter.TRENDSHIFT, back[FeedId.GITHUB.tabKey]!!.ghSource)
         assertEquals(GitHubSort.STARS, back[FeedId.GITHUB.tabKey]!!.ghSort)
+        assertEquals(10, back[FeedId.GITHUB.tabKey]!!.ghMinForks)
+        assertEquals(0, TabMemoryStore.read("""{"t":{"ghMinForks":7}}""")["t"]!!.ghMinForks)
     }
 
     @Test

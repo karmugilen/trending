@@ -43,6 +43,7 @@ import app.karmugil.trending.logic.Filter
 import app.karmugil.trending.logic.GitHubSort
 import app.karmugil.trending.logic.GitHubSourceFilter
 import app.karmugil.trending.logic.Lang
+import app.karmugil.trending.logic.MIN_FORK_CHOICES
 import app.karmugil.trending.logic.Mode
 import app.karmugil.trending.logic.SpikesView
 import app.karmugil.trending.logic.Topic
@@ -136,6 +137,7 @@ internal fun FilterContent(
         spikesView = ui.spikesView,
         ghSource = ui.ghSource,
         ghSort = ui.ghSort,
+        ghMinForks = ui.ghMinForks,
     )
 
     var sectionIndex = 0
@@ -233,6 +235,25 @@ internal fun FilterContent(
                             selected = ui.ghSort == sort,
                             onClick = { actions.onGitHubSort(sort) },
                             label = { Text(sort.label) },
+                            selectedContainerColor = feedContainer,
+                            selectedLabelColor = onFeedContainer,
+                            selectedBorderColor = feedAccent.copy(alpha = 0.55f),
+                        )
+                    }
+                }
+            }
+
+            // 4. Hide repos with few forks
+            FilterSection("Hide repos with few forks", modifier = nextStagger()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(TrendingSpacing.chipGap),
+                    verticalArrangement = Arrangement.spacedBy(TrendingSpacing.xs),
+                ) {
+                    for (min in MIN_FORK_CHOICES) {
+                        AnimatedFilterChip(
+                            selected = ui.ghMinForks == min,
+                            onClick = { actions.onGitHubMinForks(min) },
+                            label = { Text(if (min == 0) "Off" else "Under $min") },
                             selectedContainerColor = feedContainer,
                             selectedLabelColor = onFeedContainer,
                             selectedBorderColor = feedAccent.copy(alpha = 0.55f),

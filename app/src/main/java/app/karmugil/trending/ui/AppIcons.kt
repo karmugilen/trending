@@ -21,6 +21,11 @@ object AppIcons {
         "Copy",
         "M16,1H4C2.9,1 2,1.9 2,3v14h2V3h12V1zM19,5H8C6.9,5 6,5.9 6,7v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7C21,5.9 20.1,5 19,5zM19,21H8V7h11V21z",
     )
+    /** Git fork: two branch nodes joining one below. Drawn for this app. */
+    val Fork = icon(
+        "Fork",
+        "M6,2a3,3 0 0 0 -1,5.83V9a4,4 0 0 0 4,4h2v3.17a3,3 0 1 0 2,0V13h2a4,4 0 0 0 4,-4V7.83a3,3 0 1 0 -2,0V9a2,2 0 0 1 -2,2H9a2,2 0 0 1 -2,-2V7.83A3,3 0 0 0 6,2z",
+    )
     val ArrowUp = icon("ArrowUp", "M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z")
     val TrendingUp = icon("TrendingUp", "M16,6l2.29,2.29 -4.88,4.88 -4,-4L2,16.59 3.41,18l6,-6 4,4 6.3,-6.29L22,12V6H16z")
     val TrendingDown = icon("TrendingDown", "M16,18l2.29,-2.29 -4.88,-4.88 -4,4L2,7.41 3.41,6l6,6 4,-4 6.3,6.29L22,12v6H16z")
