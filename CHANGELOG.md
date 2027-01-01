@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (versionCode 10)
 
 ### Features
 - Android: **Snappier dots UI** — shared accent palette and spacing tokens; draw-phase loading wave, refresh ring (`DotRefreshIndicator` on pull-to-refresh), tab-flow and nav-spread dots, read-progress pop, and one-shot empty/first-load ripples; Feed/Saved/Settings fade-through (~200ms); density-aware chart reveal that skips only hard flings; Saved/Settings/Onboarding/World on the shared motion helpers with normal card ripples; cold-start cache-first paint with deferred ranking and no empty flash while loading clears.
@@ -16,6 +16,7 @@
 - Android: **Saved reading list** — search, sort (newest saved, oldest saved, most points), All / Unread / HN / GitHub filters using cross-source read marks, swipe-to-remove with Undo, and header count.
 - Android: **Settings & JSON Backup/Restore** — reorganized into Look, Feeds (tabs + GitHub sources), Alerts, Interests and mutes, Data, and About; manage muted words/sites with duplicate detection; back up and restore settings, interests, mutes, stack, saved stories, and read marks through the system file picker (validated, 10 MB cap, merges saved & read marks by id).
 - Android: **World & Onboarding polish** — matching compact card style, `DotSkeleton` loading, `DotLandscape` empty/welcome art, and a short onboarding page introducing swipes and the 3-tab bottom bar (existing onboarded users skip onboarding).
+- Android: **Forks on GitHub cards** — every repo card shows its total forks when the source reports them, and the GitHub filter sheet can hide repos under 5, 10, 25, 50, or 100 forks (off by default, remembered, and included in backups). Repos with no known fork count stay listed.
 - Android / Rust: on-device score snapshots (SQLite) so Rising ranks by recent velocity (points/stars gained ~last hour) when history exists, falling back to lifetime heat; WatchWorker and feed refresh upsert samples (≈14-day prune).
 - Android: plain-language “why it’s trending” line on unread story cards (from score, age, flags).
 - Android: remember the active feed tab, time window, sort, and filters across app restarts.
@@ -26,7 +27,12 @@
 - Android: Settings → Look controls Theme, Wallpaper colors, Accent color, Compact cards, Charts (`Dots / Bars / Line / Off`), Chart data (`Real + est. / Real only`), and Reduce motion.
 - Version: app / Rust core / web viewer aligned at **2.0.0** (versionCode 10).
 
+### Fixes
+- Android: switching tabs no longer shows the other tab's rows for a moment (Hacker News points could read as stars under GitHub). A tab now opens with its own last list, or loading cards.
+
 ### Internal
+- Core: tests that read back stored rows hold the store lock, so parallel `cargo test` runs no longer fail at random.
+- README rewritten with animated graphics, drawn by `scripts/readme-graphics/`.
 - Android: fast-start / light background (data agent) — cold start restores only the visible tab before the first frame; history import, prune, stack advisory, network, and prefetch wait until after that frame; ranking/merge runs on `Dispatchers.Default` and applies only derived fields via `StateFlow.update` (discard/re-run if inputs moved; bare `render()` keeps latest loading flags so it cannot revive a cleared spinner); idle tick only bumps `nowSec`; after ~2s idle the hidden tab's disk cache is warmed (skipped on low battery); discussion caches are bounded and cleared on trim-memory; HTTP client shares in-flight URLs without cancelling waiters and relies on OkHttp's disk cache for ETag; WatchWorker skips network when battery is low (not while charging) but still evaluates alerts from cached slots; history restore/save are serialised and the restored flag is set only after live export and import succeed (empty table OK; exportHistoryJson never turns DB errors into `{}`); hand-written `baseline-prof.txt` plus ProfileInstaller.
 - Android: `logic/GitHubMerge.kt` merges and deduplicates Trending, Trendshift, and New repos on canonical `owner/name` with unit-honest ranking and cross-source read/saved matching; `logic/LaunchDestination.kt` maps notification and legacy Radar intents to Feed.
 - Android: `MuteRules` prepares mute entries once per list and skips story normalization when no mutes are set.

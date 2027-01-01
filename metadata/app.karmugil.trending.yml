@@ -12,12 +12,12 @@ AutoName: Trending
 
 RepoType: git
 Repo: https://github.com/karmugilen/trending.git
-Binaries: https://github.com/karmugilen/trending/releases/download/v%v/app-universal-release.apk
+Binaries: https://github.com/karmugilen/trending/releases/download/v%v/trending-%v-universal-release.apk
 
 Builds:
-  - versionName: 1.5.1
-    versionCode: 8
-    commit: v1.5.1
+  - versionName: 2.0.0
+    versionCode: 10
+    commit: v2.0.0
     subdir: app
     sudo:
       - apt-get update
@@ -37,5 +37,5 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[\d.]+$
-CurrentVersion: 1.5.1
-CurrentVersionCode: 8
+CurrentVersion: 2.0.0
+CurrentVersionCode: 10

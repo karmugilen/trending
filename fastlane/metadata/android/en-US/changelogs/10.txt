@@ -1,5 +1,6 @@
-• New World tab with today's top news from Wikipedia
-• Welcome setup: pick your interests
-• Daily brief notification at a time you choose
-• Plain-language cards that explain why a story is trending
-• Privacy policy, share and feedback links in Settings → About
+• New dot design: charts, loading and progress drawn in dots
+• Two simple tabs: Hacker News and GitHub (World is optional)
+• GitHub cards show forks, and you can hide repos under 5 to 100 forks
+• Saved reading list with search, sorting and filters
+• Swipe cards to save or mark read
+• Back up and restore your settings and saved stories

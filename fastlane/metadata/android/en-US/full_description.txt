@@ -1,20 +1,20 @@
-Trending shows what's happening right now, around the world and in tech, in one calm, fast feed. No account, no ads, no tracking.
+Trending shows what is taking off on Hacker News and GitHub, in one calm, fast app. No account, no ads, no tracking.
 
 WHAT YOU GET
-• World: today's top news and the articles everyone is reading, from Wikipedia.
-• Tech: the stories and open-source projects rising fastest on Hacker News and GitHub.
-• Hot now: one list of the biggest movers from every source, so you never miss the big story.
-• "Why it's trending": every card tells you in plain words why it's there, like "Up 120 points in 2 hours".
-• For you: pick your interests once and see the stories that matter to you first.
+• Hacker News: top, rising, new and suddenly spiking stories.
+• GitHub: fast-rising, Trendshift and brand-new repos in one list with no repeats.
+• Charts in dots that show how fast each story or repo is growing.
+• Filters for topic, language, source and number of forks.
+• World: an optional tab with news from Wikipedia.
 
 MADE FOR A DAILY CHECK-IN
-• Daily brief: one notification a day with the top 5 stories, at the time you choose.
-• Optional alerts when something you follow suddenly takes off.
-• Save stories to read later, share them in one tap.
-• Home-screen widget with the biggest stories.
-• Works offline with the last feed you loaded.
+• Swipe to save or mark read.
+• A saved reading list with search.
+• Optional alerts for stories rising fast and for security news.
+• Home-screen widget with breakouts.
+• Shows the last feed you loaded when you are offline.
 
 PRIVATE BY DESIGN
-Trending collects no personal data. Everything you save stays on your phone. The app talks only to the public Wikipedia, Hacker News and GitHub services.
+Trending collects no personal data. Everything you save stays on your phone. The app talks directly to Hacker News, GitHub, Trendshift and, if you turn on World, Wikipedia.
 
-Open source (MIT). Trending is not affiliated with Wikipedia, Hacker News, Y Combinator or GitHub.
+Open source (MIT). Trending is not affiliated with Hacker News, Y Combinator, GitHub, Trendshift or Wikipedia.
